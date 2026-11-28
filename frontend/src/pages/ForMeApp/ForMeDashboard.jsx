@@ -622,7 +622,7 @@ export default function ForMeDashboard({ currentUser }) {
           {/* ── TAB 1: DESPRE & PROFIL ── */}
           {activeTab === 'about' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', animation: 'fadeInScale 0.2s ease' }}>
-              {/* Grid 4 Informații Cheie */}
+              {/* Grid 2 Informații Cheie */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
                 <div style={{ padding: '14px 16px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
                   <div style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', marginBottom: '4px' }}>
@@ -643,24 +643,107 @@ export default function ForMeDashboard({ currentUser }) {
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{email || 'Fără email'}</span>
                   </div>
                 </div>
+              </div>
 
-                <div style={{ padding: '14px 16px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
-                  <div style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', marginBottom: '4px' }}>
-                    Rol în Echipă
+              {/* Card GitHub Activity — idee creativă: contribuții recente pe proiect */}
+              <div style={{
+                padding: '18px 20px',
+                backgroundColor: '#0f172a',
+                borderRadius: '14px',
+                border: '1px solid #1e293b',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.12)',
+                position: 'relative',
+                overflow: 'hidden'
+              }}>
+                {/* Decorație fundal */}
+                <div style={{
+                  position: 'absolute', top: '-20px', right: '-20px',
+                  width: '120px', height: '120px', borderRadius: '50%',
+                  background: 'radial-gradient(circle, rgba(88,101,242,0.15) 0%, transparent 70%)',
+                  pointerEvents: 'none'
+                }} />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {/* Logo GitHub SVG */}
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M12 0C5.374 0 0 5.373 0 12c0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z"/>
+                    </svg>
+                    <div>
+                      <div style={{ fontSize: '14px', fontWeight: '800', color: '#f8fafc' }}>GitHub</div>
+                      <div style={{ fontSize: '11px', color: '#64748b' }}>@{username}</div>
+                    </div>
                   </div>
-                  <div style={{ fontSize: '14px', color: '#0f172a', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>💼</span>
-                    <span>{role} (Lead Dev)</span>
+                  <a
+                    href={`https://github.com/${username}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      fontSize: '11px', fontWeight: '700',
+                      color: '#c9d1d9', backgroundColor: '#21262d',
+                      padding: '5px 12px', borderRadius: '8px',
+                      textDecoration: 'none', border: '1px solid #30363d',
+                      transition: 'all 0.15s', display: 'flex', alignItems: 'center', gap: '5px'
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#30363d'; e.currentTarget.style.borderColor = '#8b949e'; }}
+                    onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#21262d'; e.currentTarget.style.borderColor = '#30363d'; }}
+                  >
+                    <span>Deschide Profil</span>
+                    <span style={{ fontSize: '10px' }}>↗</span>
+                  </a>
+                </div>
+
+                {/* Heatmap simulat de contribuții (7 coloane × 5 rânduri) */}
+                <div style={{ marginBottom: '10px' }}>
+                  <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '8px', fontWeight: '600' }}>
+                    Contribuții recente · Proiect IS
+                  </div>
+                  <div style={{ display: 'flex', gap: '3px', flexWrap: 'wrap' }}>
+                    {Array.from({ length: 35 }, (_, i) => {
+                      const levels = [0,0,1,2,3,2,1,0,1,2,3,3,2,1,0,1,2,2,3,2,0,1,3,2,1,0,2,3,2,1,0,1,2,3,2];
+                      const level = levels[i] || 0;
+                      const colors = ['#161b22', '#0e4429', '#006d32', '#26a641', '#39d353'];
+                      return (
+                        <div
+                          key={i}
+                          style={{
+                            width: '11px', height: '11px',
+                            borderRadius: '2px',
+                            backgroundColor: colors[level],
+                            transition: 'transform 0.1s ease',
+                            cursor: 'default'
+                          }}
+                          onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.4)'}
+                          onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '6px' }}>
+                    <span style={{ fontSize: '10px', color: '#484f58' }}>Mai puțin</span>
+                    {['#161b22','#0e4429','#006d32','#26a641','#39d353'].map((c,i) => (
+                      <div key={i} style={{ width: '10px', height: '10px', borderRadius: '2px', backgroundColor: c }} />
+                    ))}
+                    <span style={{ fontSize: '10px', color: '#484f58' }}>Mai mult</span>
                   </div>
                 </div>
 
-                <div style={{ padding: '14px 16px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
-                  <div style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', marginBottom: '4px' }}>
-                    Stare Cont
+                {/* Stats rapide */}
+                <div style={{ display: 'flex', gap: '16px', borderTop: '1px solid #21262d', paddingTop: '12px', marginTop: '4px' }}>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: '18px', fontWeight: '800', color: '#39d353' }}>18</div>
+                    <div style={{ fontSize: '10px', color: '#484f58' }}>Commits</div>
                   </div>
-                  <div style={{ fontSize: '14px', color: '#16a34a', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>🌐</span>
-                    <span>Verificat & Activ</span>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: '18px', fontWeight: '800', color: '#58a6ff' }}>3</div>
+                    <div style={{ fontSize: '10px', color: '#484f58' }}>PR-uri</div>
+                  </div>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: '18px', fontWeight: '800', color: '#f78166' }}>8.6K</div>
+                    <div style={{ fontSize: '10px', color: '#484f58' }}>Linii</div>
+                  </div>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: '18px', fontWeight: '800', color: '#d2a8ff' }}>1</div>
+                    <div style={{ fontSize: '10px', color: '#484f58' }}>Repo</div>
                   </div>
                 </div>
               </div>
@@ -689,39 +772,104 @@ export default function ForMeDashboard({ currentUser }) {
 
           {/* ── TAB 2: CONEXIUNI CONT (GitHub & Google) ── */}
           {activeTab === 'connections' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeInScale 0.2s ease' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', animation: 'fadeInScale 0.2s ease' }}>
               <div style={{ fontSize: '12px', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                 Servicii & Conexiuni Integrate
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
-                {/* GitHub */}
-                <div style={{ padding: '16px', backgroundColor: '#f8fafc', borderRadius: '14px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <span style={{ fontSize: '28px' }}>🐙</span>
-                    <div>
-                      <div style={{ fontWeight: '800', fontSize: '14px', color: '#0f172a' }}>GitHub</div>
-                      <div style={{ fontSize: '12px', color: '#64748b' }}>@{username}</div>
+              {/* GitHub — card dark cu link real */}
+              <div style={{
+                padding: '20px',
+                background: 'linear-gradient(135deg, #0d1117 0%, #161b22 100%)',
+                borderRadius: '16px',
+                border: '1px solid #30363d',
+                boxShadow: '0 4px 20px rgba(0,0,0,0.2)',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                position: 'relative', overflow: 'hidden'
+              }}>
+                <div style={{
+                  position: 'absolute', top: '-30px', right: '-30px',
+                  width: '100px', height: '100px', borderRadius: '50%',
+                  background: 'radial-gradient(circle, rgba(88,101,242,0.1) 0%, transparent 70%)',
+                  pointerEvents: 'none'
+                }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{
+                    width: '44px', height: '44px', borderRadius: '12px',
+                    backgroundColor: '#21262d', border: '1px solid #30363d',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    flexShrink: 0
+                  }}>
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="#f0f6fc" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M12 0C5.374 0 0 5.373 0 12c0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: '800', fontSize: '15px', color: '#f0f6fc' }}>GitHub</div>
+                    <div style={{ fontSize: '12px', color: '#8b949e', marginTop: '1px' }}>@{username}</div>
+                    <div style={{ fontSize: '11px', color: '#3fb950', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <div style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#3fb950' }} />
+                      Activ pe proiect IS
                     </div>
                   </div>
-                  <span style={{ fontSize: '11px', fontWeight: '700', color: '#059669', backgroundColor: '#ecfdf5', padding: '3px 10px', borderRadius: '12px' }}>
-                    Conectat ✓
-                  </span>
                 </div>
+                <a
+                  href={`https://github.com/${username}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '6px',
+                    padding: '8px 14px', borderRadius: '8px',
+                    backgroundColor: '#21262d', color: '#c9d1d9',
+                    border: '1px solid #30363d', textDecoration: 'none',
+                    fontSize: '12px', fontWeight: '700',
+                    transition: 'all 0.15s', flexShrink: 0
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#30363d'; e.currentTarget.style.borderColor = '#8b949e'; e.currentTarget.style.color = '#f0f6fc'; }}
+                  onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#21262d'; e.currentTarget.style.borderColor = '#30363d'; e.currentTarget.style.color = '#c9d1d9'; }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.374 0 0 5.373 0 12c0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576C20.566 21.797 24 17.3 24 12c0-6.627-5.373-12-12-12z"/></svg>
+                  Deschide ↗
+                </a>
+              </div>
 
-                {/* Google Calendar */}
-                <div style={{ padding: '16px', backgroundColor: '#f8fafc', borderRadius: '14px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <span style={{ fontSize: '28px' }}>📅</span>
-                    <div>
-                      <div style={{ fontWeight: '800', fontSize: '14px', color: '#0f172a' }}>Google Workspace</div>
-                      <div style={{ fontSize: '12px', color: '#64748b', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{email || 'Gmail'}</div>
+              {/* Google Workspace — card colorat */}
+              <div style={{
+                padding: '20px',
+                background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
+                borderRadius: '16px',
+                border: '1px solid #e2e8f0',
+                boxShadow: '0 2px 12px rgba(0,0,0,0.05)',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{
+                    width: '44px', height: '44px', borderRadius: '12px',
+                    background: 'linear-gradient(135deg, #4285f4, #34a853, #fbbc05, #ea4335)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    flexShrink: 0, fontSize: '22px'
+                  }}>
+                    G
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: '800', fontSize: '15px', color: '#0f172a' }}>Google Workspace</div>
+                    <div style={{ fontSize: '12px', color: '#64748b', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '1px' }}>
+                      {email || 'Gmail'}
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#2563eb', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <div style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#2563eb' }} />
+                      Calendar & Drive sincronizat
                     </div>
                   </div>
-                  <span style={{ fontSize: '11px', fontWeight: '700', color: '#2563eb', backgroundColor: '#eff6ff', padding: '3px 10px', borderRadius: '12px' }}>
-                    Sincronizat 🟢
-                  </span>
                 </div>
+                <span style={{
+                  fontSize: '11px', fontWeight: '700',
+                  color: '#2563eb', backgroundColor: '#eff6ff',
+                  padding: '5px 12px', borderRadius: '10px',
+                  border: '1px solid #bfdbfe', flexShrink: 0
+                }}>
+                  Sincronizat ✓
+                </span>
               </div>
             </div>
           )}

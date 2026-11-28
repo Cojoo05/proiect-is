@@ -931,18 +931,6 @@ export default function TopBar({ currentUser, setCurrentUser }) {
             {/* Menu items (Discord style cu acordion inline fără ferestre plutitoare în stânga) */}
             <div style={{ padding: '8px', borderBottomLeftRadius: '15px', borderBottomRightRadius: '15px' }}>
 
-              {/* Edit Profile button */}
-              <button
-                onClick={() => { setProfileOpen(false); navigate('/for-me'); }}
-                style={discordMenuItemStyle}
-                onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f8fafc'}
-                onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
-              >
-                <span style={{ fontSize: '15px', width: '20px', textAlign: 'center' }}>✏️</span>
-                <span style={{ flex: 1, fontWeight: '600' }}>Editează Profilul</span>
-                <span style={{ color: '#cbd5e1', fontSize: '14px' }}>›</span>
-              </button>
-
               {/* Status row trigger cu flyout în STÂNGA (ca pe Discord) */}
               <div
                 style={{ position: 'relative' }}
