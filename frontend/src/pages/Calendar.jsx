@@ -1,186 +1,164 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { API_BASE_URL } from '../config';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  createCalendarEvent,
+  createGoogleCalendarEvent,
+  deleteCalendarEvent,
+  fetchAllCalendarEvents,
+  fetchGoogleCalendarEvents,
+  sendCalendarInviteNotifications,
+  sendMeetingInviteEmails,
+  updateCalendarEvent,
+} from '../api/calendarApi.js';
+import { isAdminUser } from '../theme.js';
+import { enterMeetSession, getLocalDateKey } from '../utils/profileUtils.js';
+import CalendarAgendaView from './CalendarComponents/CalendarAgendaView.jsx';
+import CalendarMonthGrid from './CalendarComponents/CalendarMonthGrid.jsx';
+import DayInspectorModal from './CalendarComponents/DayInspectorModal.jsx';
+import MeetingDelayModal from './CalendarComponents/MeetingDelayModal.jsx';
+import MeetingFormModal from './CalendarComponents/MeetingFormModal.jsx';
+import {
+  BORDER_LIGHT,
+  BRAND_PURPLE,
+  BRAND_PURPLE_HOV,
+  PRIMARY_NAVY,
+  corporateInputStyle,
+} from './CalendarComponents/calendarTheme.js';
 
-/* ───────────────────────── Design Corporatist ─────────────────────────── */
-const PRIMARY_NAVY     = '#0f172a'; // Slate 900
-const SECONDARY_SLATE  = '#334155'; // Slate 700
-const BRAND_PURPLE     = '#5a3d5c';
-const BRAND_PURPLE_HOV = '#4a2f4c';
-const CARD_BG          = '#ffffff';
-const CARD_SHADOW      = '0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05)';
-const BORDER_LIGHT     = '1px solid #e2e8f0';
-const BORDER_SUBTLE    = '1px solid #cbd5e1';
-const RADIUS_MD        = '10px';
-const RADIUS_LG        = '14px';
+const GOOGLE_CLIENT_ID = '600998152273-t58c63k8l1vk772cqrnhocil9f1qo35u.apps.googleusercontent.com';
 
-/* ───────────────────────── Funcții Ajutătoare ─────────────────────────── */
-const pad2 = (n) => String(n).padStart(2, '0');
+const EMPTY_FORM = {
+  title: '',
+  startTime: '10:00',
+  endTime: '11:00',
+  allDay: false,
+  hasGoogleMeet: true,
+  meetLink: '',
+  attendees: '',
+  location: '',
+  description: '',
+  sendEmailAutomatically: true,
+};
 
-function formatRelativeDate(dateStr) {
-  if (!dateStr) return '';
-  const today   = new Date();
-  const target  = new Date(dateStr);
-  const diffMs  = target - new Date(today.toDateString());
-  const diffDay = Math.round(diffMs / 86400000);
-  if (diffDay === 0)  return 'Astăzi';
-  if (diffDay === 1)  return 'Mâine';
-  if (diffDay === -1) return 'Ieri';
-  if (diffDay > 1 && diffDay < 7) return `În ${diffDay} zile`;
-  return target.toLocaleDateString('ro-RO', { day: '2-digit', month: 'short', year: 'numeric' });
-}
-
-function getDayName(dateStr) {
-  if (!dateStr) return '';
-  const days = ['Duminică', 'Luni', 'Marți', 'Miercuri', 'Joi', 'Vineri', 'Sâmbătă'];
-  return days[new Date(dateStr).getDay()];
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   CALENDAR CORPORATIST & SISTEM DE MANAGEMENT ȘEDINȚE
-══════════════════════════════════════════════════════════════════════════ */
 function Calendar({ currentUser }) {
-  const navigate = useNavigate();
-  const todayKey = new Date().toISOString().split('T')[0];
+  const todayKey = getLocalDateKey();
 
-  const GOOGLE_CLIENT_ID = '600998152273-t58c63k8l1vk772cqrnhocil9f1qo35u.apps.googleusercontent.com';
-  const CAL_API          = `${API_BASE_URL}/api/calendar`;
-  const NOTIF_API        = `${API_BASE_URL}/api/notifications`;
-
-  /* ── Tab activ: 'agenda' (Listă Ședințe) | 'month' (Grilă Lunară) | 'meets' (Conferințe Video) ── */
+  /* ── Tab activ: 'agenda' (Listă Ședințe) | 'month' (Grilă Lunară) ── */
   const [activeTab, setActiveTab] = useState('agenda');
 
   /* ── Navigare Calendar ── */
-  const [currentDate,  setCurrentDate]  = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(todayKey);
-  const [nowTime,      setNowTime]      = useState(new Date());
+  const [nowTime, setNowTime] = useState(new Date());
 
   /* ── Evenimente ── */
   const [events, setEvents] = useState(() => {
     try {
       const saved = localStorage.getItem('calendar_local_events');
       return saved ? JSON.parse(saved) : [];
-    } catch { return []; }
+    } catch {
+      return [];
+    }
   });
 
   /* ── Modale & Stări UI ── */
   const [showEventModal, setShowEventModal] = useState(false);
-  const [editingId,      setEditingId]      = useState(null);
-  const [inspectorOpen,  setInspectorOpen]  = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [delayModalEvent, setDelayModalEvent] = useState(null);
-  const [delayInput,     setDelayInput]     = useState('15 minute');
-  const [toastMessage,   setToastMessage]   = useState('');
-  const [toastType,      setToastType]      = useState('success');
-  const [loading,        setLoading]        = useState(false);
-  const [hoveredDay,     setHoveredDay]     = useState(null);
+  const [delayInput, setDelayInput] = useState('15 minute');
+  const [toastMessage, setToastMessage] = useState('');
+  const [toastType, setToastType] = useState('success');
 
   /* ── Căutare Rapidă & Filtre ── */
   const [searchQuery, setSearchQuery] = useState('');
-  // filterType: 'all' | 'video' | 'events'
-  const [filterType,  setFilterType]  = useState('all');
-  // quickFilter: 'all' (Active & Viitoare) | 'today' | 'past'
+  const [filterType, setFilterType] = useState('all');
   const [quickFilter, setQuickFilter] = useState('all');
 
   /* ── Month/Year Picker ── */
   const [showMonthPicker, setShowMonthPicker] = useState(false);
-  const [showYearPicker,  setShowYearPicker]  = useState(false);
+  const [showYearPicker, setShowYearPicker] = useState(false);
 
   /* ── Google OAuth Token ── */
   const [googleToken, setGoogleToken] = useState(() => localStorage.getItem('google_access_token') || null);
-  const [tokenClient, setTokenClient] = useState(null);
+  const [eventForm, setEventForm] = useState(EMPTY_FORM);
 
-  /* ── Formular Ședință (Curățat de priorități și categorii redundante) ── */
-  const emptyForm = {
-    title: '',
-    startTime: '10:00',
-    endTime: '11:00',
-    allDay: false,
-    hasGoogleMeet: true,
-    meetLink: '',
-    attendees: '',
-    location: '',
-    description: '',
-    sendEmailAutomatically: true
-  };
-  const [eventForm, setEventForm] = useState(emptyForm);
-
-  /* ── Grilă Calendar ── */
-  const year  = currentDate.getFullYear();
+  const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
-  const monthNames = [
-    'Ianuarie','Februarie','Martie','Aprilie','Mai','Iunie',
-    'Iulie','August','Septembrie','Octombrie','Noiembrie','Decembrie'
-  ];
-  const daysOfWeek = ['Lun','Mar','Mie','Joi','Vin','Sâm','Dum'];
-
-  /* ════════════════ Efecte ════════════════ */
+  const showToast = useCallback((msg, type = 'success') => {
+    setToastMessage(msg);
+    setToastType(type);
+    window.setTimeout(() => setToastMessage(''), 5000);
+  }, []);
 
   // Timer ședințe live
   useEffect(() => {
-    const t = setInterval(() => setNowTime(new Date()), 20000);
-    return () => clearInterval(t);
+    const t = window.setInterval(() => setNowTime(new Date()), 20000);
+    return () => window.clearInterval(t);
   }, []);
 
   // Închide picker-ele când se face click în afara lor
   useEffect(() => {
-    const handler = () => { setShowMonthPicker(false); setShowYearPicker(false); };
+    const handler = () => {
+      setShowMonthPicker(false);
+      setShowYearPicker(false);
+    };
     document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
   }, []);
 
-  // Persistență locală
+  // Persistență locală & sincronizare prezență Meet
   useEffect(() => {
-    const local = events.filter(e => !e.isGoogle);
+    const local = events.filter((e) => !e.isGoogle);
     localStorage.setItem('calendar_local_events', JSON.stringify(local));
+    window.dispatchEvent(new Event('calendar_events_updated'));
   }, [events]);
 
-  // Încărcare din backend
+  // Încărcare din backend prin calendarApi
   useEffect(() => {
-    fetch(`${CAL_API}/events`)
-      .then(r => r.ok ? r.json() : [])
-      .then(data => {
+    fetchAllCalendarEvents()
+      .then((data) => {
         if (!Array.isArray(data) || data.length === 0) return;
-        setEvents(prev => {
-          const googleOnly = prev.filter(e => e.isGoogle);
-          const mapped = data.map(b => ({
-            id:           b.id ? `be-${b.id}` : `local-${Date.now()}`,
-            backendId:    b.id,
-            userId:       b.userId,
-            title:        b.title,
-            description:  b.description || '',
-            date:         b.eventDate,
-            startTime:    b.startTime  || '10:00',
-            endTime:      b.endTime    || '11:00',
-            allDay:       Boolean(b.allDay),
-            recurrence:   b.recurrence || 'none',
+        setEvents((prev) => {
+          const googleOnly = prev.filter((e) => e.isGoogle);
+          const mapped = data.map((b) => ({
+            id: b.id ? `be-${b.id}` : `local-${Date.now()}`,
+            backendId: b.id,
+            userId: b.userId,
+            title: b.title,
+            description: b.description || '',
+            date: b.eventDate,
+            startTime: b.startTime || '10:00',
+            endTime: b.endTime || '11:00',
+            allDay: Boolean(b.allDay),
+            recurrence: b.recurrence || 'none',
             hasGoogleMeet: Boolean(b.hasVideoMeet || b.meetLink),
-            meetLink:     b.meetLink   || '',
-            location:     b.location   || '',
-            attendees:    b.attendees  || '',
-            completed:    Boolean(b.completed),
-            isDelayed:    Boolean(b.isDelayed),
-            delayReason:  b.delayReason || '',
-            isGoogle:     false
+            meetLink: b.meetLink || '',
+            location: b.location || '',
+            attendees: b.attendees || '',
+            completed: Boolean(b.completed),
+            isDelayed: Boolean(b.isDelayed),
+            delayReason: b.delayReason || '',
+            isGoogle: false,
           }));
-          const ids = new Set(mapped.map(m => m.id));
-          const remLocal = prev.filter(p => !p.isGoogle && !ids.has(p.id));
+          const ids = new Set(mapped.map((m) => m.id));
+          const remLocal = prev.filter((p) => !p.isGoogle && !ids.has(p.id));
           return [...mapped, ...remLocal, ...googleOnly];
         });
       })
-      .catch(() => {});
-  }, [CAL_API]);
+      .catch(() => { /* fallback local storage */ });
+  }, []);
 
   // Google OAuth GSI
   useEffect(() => {
     const initGsi = () => {
       if (window.google?.accounts?.oauth2) {
         try {
-          const client = window.google.accounts.oauth2.initTokenClient({
+          window.google.accounts.oauth2.initTokenClient({
             client_id: GOOGLE_CLIENT_ID,
             scope: [
               'https://www.googleapis.com/auth/calendar.events',
-              'https://www.googleapis.com/auth/calendar'
+              'https://www.googleapis.com/auth/calendar',
             ].join(' '),
             callback: (resp) => {
               if (resp?.access_token) {
@@ -188,28 +166,58 @@ function Calendar({ currentUser }) {
                 localStorage.setItem('google_access_token', resp.access_token);
                 showToast('Conectat cu Google Calendar.', 'success');
               }
-            }
+            },
           });
-          setTokenClient(client);
-        } catch (_) {}
+        } catch { /* ignore gsi init issue */ }
       }
     };
     initGsi();
-    const t = setTimeout(initGsi, 1500);
-    return () => clearTimeout(t);
-  }, [GOOGLE_CLIENT_ID]);
+    const t = window.setTimeout(initGsi, 1500);
+    return () => window.clearTimeout(t);
+  }, [showToast]);
 
-  // Sincronizare Google Events
+  // Sincronizare Google Events prin calendarApi
   useEffect(() => {
-    if (googleToken) fetchGoogleEvents();
-  }, [googleToken, year, month]);
+    if (!googleToken) return;
+    const tMin = new Date(year, month, 1).toISOString();
+    const tMax = new Date(year, month + 1, 0, 23, 59, 59).toISOString();
 
-  /* ════════════════ Toast Notificare ════════════════ */
-  const showToast = useCallback((msg, type = 'success') => {
-    setToastMessage(msg);
-    setToastType(type);
-    setTimeout(() => setToastMessage(''), 5000);
-  }, []);
+    fetchGoogleCalendarEvents(googleToken, tMin, tMax)
+      .then((data) => {
+        const parsed = (data.items || []).map((item) => {
+          const startRaw = item.start?.dateTime || item.start?.date;
+          const endRaw = item.end?.dateTime || item.end?.date;
+          const isAllDay = !item.start?.dateTime;
+          const meetUri =
+            item.hangoutLink ||
+            item.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === 'video')?.uri ||
+            '';
+
+          return {
+            id: item.id,
+            title: item.summary || 'Fără titlu',
+            description: item.description || '',
+            location: item.location || '',
+            date: startRaw ? startRaw.split('T')[0] : '',
+            startTime: isAllDay ? '00:00' : startRaw.split('T')[1].substring(0, 5),
+            endTime: isAllDay ? '23:59' : endRaw ? endRaw.split('T')[1].substring(0, 5) : '',
+            allDay: isAllDay,
+            hasGoogleMeet: Boolean(meetUri),
+            meetLink: meetUri,
+            attendees: item.attendees ? item.attendees.map((a) => a.email).join(', ') : '',
+            isGoogle: true,
+          };
+        });
+        setEvents((prev) => [...prev.filter((e) => !e.isGoogle), ...parsed]);
+        showToast('Sincronizare completă cu Google Calendar.');
+      })
+      .catch((err) => {
+        if (err?.status === 401) {
+          setGoogleToken(null);
+          localStorage.removeItem('google_access_token');
+        }
+      });
+  }, [googleToken, year, month, showToast]);
 
   const copyToClipboard = (text, label = 'Link-ul a fost copiat în clipboard.') => {
     if (!text) return;
@@ -217,155 +225,67 @@ function Calendar({ currentUser }) {
     showToast(label, 'success');
   };
 
-  /* ════════════════ Google Calendar Fetch ════════════════ */
-  const fetchGoogleEvents = () => {
-    if (!googleToken) return;
-    setLoading(true);
-    const tMin = new Date(year, month, 1).toISOString();
-    const tMax = new Date(year, month + 1, 0, 23, 59, 59).toISOString();
-
-    fetch(
-      `https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${tMin}&timeMax=${tMax}&singleEvents=true&orderBy=startTime`,
-      { headers: { Authorization: `Bearer ${googleToken}` } }
-    )
-      .then(r => {
-        if (r.status === 401) {
-          setGoogleToken(null);
-          localStorage.removeItem('google_access_token');
-          throw new Error('Token expirat');
-        }
-        return r.json();
-      })
-      .then(data => {
-        const parsed = (data.items || []).map(item => {
-          const startRaw = item.start?.dateTime || item.start?.date;
-          const endRaw   = item.end?.dateTime   || item.end?.date;
-          const isAllDay = !item.start?.dateTime;
-          const meetUri  =
-            item.hangoutLink ||
-            item.conferenceData?.entryPoints?.find(ep => ep.entryPointType === 'video')?.uri || '';
-
-          return {
-            id:           item.id,
-            title:        item.summary || 'Fără titlu',
-            description:  item.description || '',
-            location:     item.location || '',
-            date:         startRaw ? startRaw.split('T')[0] : '',
-            startTime:    isAllDay ? '00:00' : startRaw.split('T')[1].substring(0, 5),
-            endTime:      isAllDay ? '23:59' : (endRaw ? endRaw.split('T')[1].substring(0, 5) : ''),
-            allDay:       isAllDay,
-            hasGoogleMeet: Boolean(meetUri),
-            meetLink:     meetUri,
-            attendees:    item.attendees ? item.attendees.map(a => a.email).join(', ') : '',
-            isGoogle:     true
-          };
-        });
-        setEvents(prev => [...prev.filter(e => !e.isGoogle), ...parsed]);
-        showToast('Sincronizare completă cu Google Calendar.');
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  };
-
-  const handleGoogleAuth = () => {
-    if (tokenClient) tokenClient.requestAccessToken({ prompt: 'consent' });
-    else alert('Modulul de autentificare Google se încarcă. Vă rugăm reîmprospătați pagina.');
-  };
-
-  const handleDisconnectGoogle = () => {
-    setGoogleToken(null);
-    localStorage.removeItem('google_access_token');
-    setEvents(prev => prev.filter(e => !e.isGoogle));
-    showToast('Deconectat de la Google Calendar.');
-  };
-
-  /* ════════════════ Trimitere Automată Invitații pe Email (proiect.is19@gmail.com) ════════════════ */
+  /* ── Trimitere Automată Invitații Email & In-App ── */
   const sendEmailInvitesAutomatically = async (title, dateStr, startTime, endTime, meetLink, attendeesStr, description) => {
     if (!attendeesStr || !attendeesStr.trim()) return;
-
     const emailList = attendeesStr
       .split(',')
-      .map(e => e.trim())
-      .filter(e => e.includes('@'));
-
+      .map((e) => e.trim())
+      .filter((e) => e.includes('@'));
     if (emailList.length === 0) return;
 
-    // 1. Apel către backend Email Service (proiect.is19@gmail.com)
     try {
-      const res = await fetch(`${CAL_API}/send-invite-email`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          toEmails:    emailList,
-          eventTitle:  title,
-          eventDate:   dateStr,
-          startTime:   startTime,
-          meetLink:    meetLink,
-          senderName:  currentUser?.username || currentUser?.email || 'Echipa Proiect IS',
-          description: description
-        })
+      const data = await sendMeetingInviteEmails({
+        toEmails: emailList,
+        eventTitle: title,
+        eventDate: dateStr,
+        startTime,
+        meetLink,
+        senderName: currentUser?.username || currentUser?.email || 'Echipa Proiect IS',
+        description,
       });
-      if (res.ok) {
-        const data = await res.json();
+      if (data) {
         if (data.sentViaSmtp) {
           showToast(`Invitațiile pe email au fost expediate cu succes către ${emailList.length} participanți.`, 'success');
         } else {
-          // Notificare informativă dacă SMTP are nevoie de App Password
-          showToast(`Invitațiile au fost înregistrate. Pentru expedierea automată din Gmail, Google impune setarea unei Parole de Aplicație (16 caractere) în contul proiect.is19@gmail.com.`, 'info');
+          showToast('Invitațiile au fost înregistrate. Pentru expedierea automată din Gmail este necesară o Parolă de Aplicație.', 'info');
         }
       }
-    } catch (_) {}
+    } catch { /* ignore email failure */ }
 
-    // 2. Apel către backend Notificări în aplicație
     try {
-      await fetch(`${NOTIF_API}/calendar-invite`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderUserId:   currentUser?.id || null,
-          senderName:     currentUser?.username || currentUser?.email || 'Utilizator',
-          eventTitle:     title,
-          eventDate:      dateStr,
-          eventStartTime: startTime,
-          meetLink:       meetLink,
-          attendeeEmails: emailList
-        })
+      await sendCalendarInviteNotifications({
+        senderUserId: currentUser?.id || null,
+        senderName: currentUser?.username || currentUser?.email || 'Utilizator',
+        eventTitle: title,
+        eventDate: dateStr,
+        eventStartTime: startTime,
+        meetLink,
+        attendeeEmails: emailList,
       });
-    } catch (_) {}
+    } catch { /* ignore notif failure */ }
 
-    // 3. Trimitere via Google Calendar API dacă utilizatorul are sesiune activă Google
     if (googleToken) {
       try {
         const startIso = new Date(`${dateStr}T${startTime || '10:00'}:00`).toISOString();
-        const endIso   = new Date(`${dateStr}T${endTime || '11:00'}:00`).toISOString();
-        await fetch(
-          'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all',
-          {
-            method:  'POST',
-            headers: {
-              Authorization:  `Bearer ${googleToken}`,
-              'Content-Type': 'application/json'
+        const endIso = new Date(`${dateStr}T${endTime || '11:00'}:00`).toISOString();
+        await createGoogleCalendarEvent(googleToken, {
+          summary: title,
+          description: description || '',
+          start: { dateTime: startIso },
+          end: { dateTime: endIso },
+          attendees: emailList.map((email) => ({ email })),
+          conferenceData: {
+            createRequest: {
+              requestId: `conf-${Date.now()}`,
+              conferenceSolutionKey: { type: 'hangoutsMeet' },
             },
-            body: JSON.stringify({
-              summary:     title,
-              description: description || '',
-              start:       { dateTime: startIso },
-              end:         { dateTime: endIso },
-              attendees:   emailList.map(email => ({ email })),
-              conferenceData: {
-                createRequest: {
-                  requestId: `conf-${Date.now()}`,
-                  conferenceSolutionKey: { type: 'hangoutsMeet' }
-                }
-              }
-            })
-          }
-        );
-      } catch (_) {}
+          },
+        });
+      } catch { /* ignore gcal error */ }
     }
   };
 
-  /* ════════════════ Retrimitere Invitație (1-Click) ════════════════ */
   const handleResendInvites = async (ev) => {
     if (!ev.attendees) return;
     await sendEmailInvitesAutomatically(
@@ -379,17 +299,30 @@ function Calendar({ currentUser }) {
     );
   };
 
-  /* ════════════════ CRUD Ședințe ════════════════ */
-  const isMeetingLiveNow = (ev) => {
-    if (ev.date !== todayKey || ev.allDay || !ev.startTime) return false;
-    const nowHM = nowTime.toTimeString().substring(0, 5);
-    const endHM = ev.endTime || '23:59';
-    return nowHM >= ev.startTime && nowHM <= endHM;
+  /* ── CRUD & Prezență Meet ── */
+  const isMeetingLiveNow = useCallback(
+    (ev) => {
+      if (ev.date !== todayKey || ev.allDay || !ev.startTime) return false;
+      const nowHM = nowTime.toTimeString().substring(0, 5);
+      const endHM = ev.endTime || '23:59';
+      return nowHM >= ev.startTime && nowHM <= endHM;
+    },
+    [nowTime, todayKey]
+  );
+
+  const handleJoinMeet = (ev, meetUrl) => {
+    enterMeetSession(currentUser?.id, {
+      id: ev.id,
+      title: ev.title,
+      meetLink: meetUrl,
+      date: ev.date,
+      endTime: ev.endTime,
+    });
   };
 
   const openAddModal = (dateToUse = selectedDate) => {
     setSelectedDate(dateToUse);
-    setEventForm({ ...emptyForm });
+    setEventForm({ ...EMPTY_FORM });
     setEditingId(null);
     setShowEventModal(true);
   };
@@ -398,16 +331,16 @@ function Calendar({ currentUser }) {
     setEditingId(ev.id);
     setSelectedDate(ev.date);
     setEventForm({
-      title:        ev.title,
-      startTime:    ev.startTime    || '10:00',
-      endTime:      ev.endTime      || '11:00',
-      allDay:       Boolean(ev.allDay),
+      title: ev.title,
+      startTime: ev.startTime || '10:00',
+      endTime: ev.endTime || '11:00',
+      allDay: Boolean(ev.allDay),
       hasGoogleMeet: Boolean(ev.meetLink || ev.hasGoogleMeet),
-      meetLink:     ev.meetLink      || '',
-      attendees:    ev.attendees     || '',
-      location:     ev.location      || '',
-      description:  ev.description   || '',
-      sendEmailAutomatically: true
+      meetLink: ev.meetLink || '',
+      attendees: ev.attendees || '',
+      location: ev.location || '',
+      description: ev.description || '',
+      sendEmailAutomatically: true,
     });
     setShowEventModal(true);
   };
@@ -423,35 +356,29 @@ function Calendar({ currentUser }) {
       return;
     }
 
-    let computedMeetLink = eventForm.meetLink.trim();
+    let computedMeetLink = eventForm.hasGoogleMeet ? eventForm.meetLink.trim() : '';
     if (eventForm.hasGoogleMeet && !computedMeetLink) {
       computedMeetLink = 'https://meet.google.com/new';
     }
 
-    // Editare
     if (editingId) {
-      setEvents(prev => prev.map(ev => ev.id === editingId
-        ? { ...ev, ...eventForm, meetLink: computedMeetLink, date: selectedDate }
-        : ev
-      ));
+      setEvents((prev) =>
+        prev.map((ev) => (ev.id === editingId ? { ...ev, ...eventForm, meetLink: computedMeetLink, date: selectedDate } : ev))
+      );
 
-      const existing = events.find(ev => ev.id === editingId);
+      const existing = events.find((ev) => ev.id === editingId);
       if (existing?.backendId) {
-        fetch(`${CAL_API}/events/${existing.backendId}`, {
-          method:  'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title:        eventForm.title,
-            description:  eventForm.description,
-            eventDate:    selectedDate,
-            startTime:    eventForm.startTime,
-            endTime:      eventForm.endTime,
-            allDay:       eventForm.allDay,
-            hasVideoMeet: eventForm.hasGoogleMeet,
-            meetLink:     computedMeetLink,
-            location:     eventForm.location,
-            attendees:    eventForm.attendees
-          })
+        updateCalendarEvent(existing.backendId, {
+          title: eventForm.title,
+          description: eventForm.description,
+          eventDate: selectedDate,
+          startTime: eventForm.startTime,
+          endTime: eventForm.endTime,
+          allDay: eventForm.allDay,
+          hasVideoMeet: eventForm.hasGoogleMeet,
+          meetLink: computedMeetLink,
+          location: eventForm.location,
+          attendees: eventForm.attendees,
         }).catch(() => {});
       }
 
@@ -460,42 +387,34 @@ function Calendar({ currentUser }) {
       return;
     }
 
-    // Eveniment nou
     const baseItem = {
-      id:           `local-${Date.now()}`,
+      id: `local-${Date.now()}`,
       ...eventForm,
-      date:         selectedDate,
-      meetLink:     computedMeetLink,
-      isGoogle:     false
+      date: selectedDate,
+      meetLink: computedMeetLink,
+      isGoogle: false,
+      userId: currentUser?.id || null,
     };
 
     try {
-      const res = await fetch(`${CAL_API}/events`, {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title:        eventForm.title,
-          description:  eventForm.description,
-          eventDate:    selectedDate,
-          startTime:    eventForm.startTime,
-          endTime:      eventForm.endTime,
-          allDay:       eventForm.allDay,
-          hasVideoMeet: eventForm.hasGoogleMeet,
-          meetLink:     computedMeetLink,
-          location:     eventForm.location,
-          attendees:    eventForm.attendees,
-          userId:       currentUser?.id || null
-        })
+      const saved = await createCalendarEvent({
+        title: eventForm.title,
+        description: eventForm.description,
+        eventDate: selectedDate,
+        startTime: eventForm.startTime,
+        endTime: eventForm.endTime,
+        allDay: eventForm.allDay,
+        hasVideoMeet: eventForm.hasGoogleMeet,
+        meetLink: computedMeetLink,
+        location: eventForm.location,
+        attendees: eventForm.attendees,
+        userId: currentUser?.id || null,
       });
-      if (res.ok) {
-        const saved = await res.json();
-        if (saved?.id) baseItem.backendId = saved.id;
-      }
-    } catch (_) {}
+      if (saved?.id) baseItem.backendId = saved.id;
+    } catch { /* fallback local only */ }
 
-    setEvents(prev => [...prev, baseItem]);
+    setEvents((prev) => [...prev, baseItem]);
 
-    // Trimitere automată email-uri
     const hasAttendees = Boolean(eventForm.attendees && eventForm.attendees.trim());
     if (hasAttendees && eventForm.sendEmailAutomatically) {
       sendEmailInvitesAutomatically(
@@ -517,150 +436,118 @@ function Calendar({ currentUser }) {
   const handleDeleteEvent = (ev) => {
     if (!window.confirm(`Confirmați ștergerea ședinței "${ev.title}"?`)) return;
     if (ev.backendId) {
-      fetch(`${CAL_API}/events/${ev.backendId}`, { method: 'DELETE' }).catch(() => {});
+      deleteCalendarEvent(ev.backendId).catch(() => {});
     }
-    setEvents(prev => prev.filter(e => e.id !== ev.id));
+    setEvents((prev) => prev.filter((e) => e.id !== ev.id));
     showToast('Ședința a fost ștearsă.');
   };
 
-  /* ════════════════ Verificare permisiune modificare (Admin sau Creator) ════════════════ */
-  const canModifyMeeting = useCallback((ev) => {
-    if (!currentUser) return true;
-    const isAdmin = Boolean(
-      currentUser.hasAdminAccess === true ||
-      (currentUser.role && currentUser.role.toUpperCase() === 'ADMIN' && currentUser.role.toUpperCase() !== 'USER')
-    );
-    if (isAdmin) return true;
-    if (ev.userId && currentUser.id && String(ev.userId) === String(currentUser.id)) return true;
-    if (!ev.userId) return true;
-    return false;
-  }, [currentUser]);
+  const canModifyMeeting = useCallback(
+    (ev) => {
+      if (!currentUser) return true;
+      if (isAdminUser(currentUser)) return true;
+      if (ev.userId && currentUser.id && String(ev.userId) === String(currentUser.id)) return true;
+      if (!ev.userId) return true;
+      return false;
+    },
+    [currentUser]
+  );
 
-  /* ════════════════ Gestionare Amânare / Delayed (Fără Email Automat) ════════════════ */
   const handleSaveDelay = async (ev, delayText) => {
     const isDelayed = Boolean(delayText && delayText.trim());
     const reasonStr = isDelayed ? `Amânată (+${delayText.trim()})` : '';
 
-    setEvents(prev => prev.map(e => e.id === ev.id ? { ...e, isDelayed, delayReason: reasonStr } : e));
+    setEvents((prev) => prev.map((e) => (e.id === ev.id ? { ...e, isDelayed, delayReason: reasonStr } : e)));
 
     if (ev.backendId) {
       try {
-        await fetch(`${CAL_API}/events/${ev.backendId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            isDelayed: isDelayed,
-            delayReason: reasonStr
-          })
-        });
-      } catch (_) {}
+        await updateCalendarEvent(ev.backendId, { isDelayed, delayReason: reasonStr });
+      } catch { /* ignore */ }
     }
 
     setDelayModalEvent(null);
     showToast(
       isDelayed
-        ? `Ședința „${ev.title}” a fost marcată ca AMÂNATĂ (${reasonStr}). Participanții văd starea actualizată.`
+        ? `Ședința „${ev.title}” a fost marcată ca AMÂNATĂ (${reasonStr}).`
         : `Amânarea pentru „${ev.title}” a fost anulată.`,
       isDelayed ? 'warn' : 'success'
     );
   };
 
-  /* ════════════════ Filtrare & Căutare Corporatistă ════════════════ */
-  const firstDayOfMonth = new Date(year, month, 1).getDay();
-  const startingOffset  = (firstDayOfMonth + 6) % 7;
-  const daysInMonth     = new Date(year, month + 1, 0).getDate();
-
-  const formatDateKey = (day) => `${year}-${pad2(month + 1)}-${pad2(day)}`;
-
-  const filteredEvents = useMemo(() => {
+  /* ── Filtrări & Agendă ── */
+  const periodScopedEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return events.filter(ev => {
-      // 1. Filtrare după Tip: 'all' | 'video' (conferințe video Google Meet) | 'events' (evenimente simple / fizice)
-      const isVideo = Boolean(ev.meetLink || ev.hasGoogleMeet);
-      if (filterType === 'video' && !isVideo) return false;
-      if (filterType === 'events' && isVideo) return false;
-
-      // 2. Filtrare după Perioadă: 'all' (Active & Viitoare) | 'today' (Astăzi) | 'past' (Arhivă Trecute)
+    return events.filter((ev) => {
       if (quickFilter === 'today' && ev.date !== todayKey) return false;
       if (quickFilter === 'all' && ev.date && ev.date < todayKey) return false;
       if (quickFilter === 'past' && (!ev.date || ev.date >= todayKey)) return false;
 
       if (q) {
         const matchesTitle = ev.title?.toLowerCase().includes(q);
-        const matchesDesc  = ev.description?.toLowerCase().includes(q);
-        const matchesLoc   = ev.location?.toLowerCase().includes(q);
-        const matchesAtt   = ev.attendees?.toLowerCase().includes(q);
+        const matchesDesc = ev.description?.toLowerCase().includes(q);
+        const matchesLoc = ev.location?.toLowerCase().includes(q);
+        const matchesAtt = ev.attendees?.toLowerCase().includes(q);
         if (!matchesTitle && !matchesDesc && !matchesLoc && !matchesAtt) return false;
       }
-
       return true;
     });
-  }, [events, filterType, quickFilter, searchQuery, todayKey]);
+  }, [events, quickFilter, searchQuery, todayKey]);
 
-  // La apăsare pe o zi, utilizatorul vede TOATE ședințele din acea zi (inclusiv cele trecute)
-  const selectedDayEvents = useMemo(() =>
-    events
-      .filter(ev => ev.date === selectedDate)
-      .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || '')),
+  const filteredEvents = useMemo(() => {
+    return periodScopedEvents.filter((ev) => {
+      const isVideo = Boolean(ev.meetLink || ev.hasGoogleMeet);
+      if (filterType === 'video' && !isVideo) return false;
+      if (filterType === 'events' && isVideo) return false;
+      return true;
+    });
+  }, [periodScopedEvents, filterType]);
+
+  const selectedDayEvents = useMemo(
+    () =>
+      events
+        .filter((ev) => ev.date === selectedDate)
+        .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || '')),
     [events, selectedDate]
   );
 
-  const agendaEvents = useMemo(() =>
-    [...filteredEvents].sort(
-      (a, b) => a.date.localeCompare(b.date) || (a.startTime || '').localeCompare(b.startTime || '')
-    ),
+  const agendaEvents = useMemo(
+    () =>
+      [...filteredEvents].sort(
+        (a, b) => a.date.localeCompare(b.date) || (a.startTime || '').localeCompare(b.startTime || '')
+      ),
     [filteredEvents]
   );
 
-  const videoEventsCount = useMemo(() =>
-    events.filter(e => Boolean(e.meetLink || e.hasGoogleMeet)).length,
-    [events]
+  const videoEventsCount = useMemo(
+    () => periodScopedEvents.filter((e) => Boolean(e.meetLink || e.hasGoogleMeet)).length,
+    [periodScopedEvents]
   );
 
-  /* ════════════════ Stiluri Input Corporatiste ════════════════ */
-  const corporateInputStyle = {
-    padding: '10px 14px',
-    borderRadius: '8px',
-    border: BORDER_LIGHT,
-    backgroundColor: '#ffffff',
-    color: '#0f172a',
-    fontSize: '14px',
-    outline: 'none',
-    width: '100%',
-    boxSizing: 'border-box',
-    fontFamily: 'Inter, system-ui, sans-serif'
-  };
-
-  const corporateLabelStyle = {
-    fontSize: '12px',
-    fontWeight: '700',
-    color: SECONDARY_SLATE,
-    display: 'block',
-    marginBottom: '5px',
-    textTransform: 'uppercase',
-    letterSpacing: '0.04em'
-  };
-
-  /* ════════════════ RENDER ════════════════ */
   return (
     <div style={{ maxWidth: '1280px', margin: '0 auto', padding: '28px 24px', fontFamily: 'Inter, system-ui, -apple-system, sans-serif', color: '#0f172a' }}>
-
-      {/* ── Toast Alert Corporatist ── */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed', bottom: '24px', right: '24px',
-          backgroundColor: toastType === 'warn' ? '#92400e' : '#1e293b',
-          color: '#ffffff', padding: '14px 22px', borderRadius: '10px',
-          boxShadow: '0 10px 25px rgba(0,0,0,0.25)', zIndex: 99999,
-          fontWeight: '600', fontSize: '13px', maxWidth: '440px',
-          borderLeft: `4px solid ${toastType === 'warn' ? '#f59e0b' : '#3b82f6'}`,
-          lineHeight: 1.5
-        }}>
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '24px',
+            right: '24px',
+            backgroundColor: toastType === 'warn' ? '#92400e' : '#1e293b',
+            color: '#ffffff',
+            padding: '14px 22px',
+            borderRadius: '10px',
+            boxShadow: '0 10px 25px rgba(0,0,0,0.25)',
+            zIndex: 99999,
+            fontWeight: '600',
+            fontSize: '13px',
+            maxWidth: '440px',
+            borderLeft: `4px solid ${toastType === 'warn' ? '#f59e0b' : '#3b82f6'}`,
+            lineHeight: 1.5,
+          }}
+        >
           {toastMessage}
         </div>
       )}
 
-      {/* ── CSS Keyframe Animations & Styles identice cu For Me ── */}
       <style>{`
         @keyframes fadeIn {
           from { opacity: 0; transform: translateY(8px); }
@@ -669,10 +556,6 @@ function Calendar({ currentUser }) {
         @keyframes popIn {
           from { opacity: 0; transform: scale(0.96); }
           to { opacity: 1; transform: scale(1); }
-        }
-        @keyframes livePulse {
-          0%, 100% { transform: scale(1); opacity: 1; }
-          50% { transform: scale(1.08); opacity: 0.85; }
         }
         .calendar-tab-btn {
           position: relative;
@@ -689,15 +572,8 @@ function Calendar({ currentUser }) {
           gap: 6px;
           border-radius: 8px;
         }
-        .calendar-tab-btn:hover {
-          color: #0f172a;
-          background-color: #ffffff;
-        }
-        .calendar-tab-btn.active {
-          color: #0f172a;
-          background-color: #ffffff;
-          box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-        }
+        .calendar-tab-btn:hover { color: #0f172a; background-color: #ffffff; }
+        .calendar-tab-btn.active { color: #0f172a; background-color: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
         .calendar-tab-btn.active::after {
           content: '';
           position: absolute;
@@ -711,7 +587,7 @@ function Calendar({ currentUser }) {
         }
       `}</style>
 
-      {/* ══════════════════ ANTET CORPORATIST (TOP BAR) ══════════════════ */}
+      {/* Antet */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '14px', borderBottom: '1px solid #e2e8f0', paddingBottom: '18px' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '24px', fontWeight: '800', color: PRIMARY_NAVY }}>
@@ -722,37 +598,37 @@ function Calendar({ currentUser }) {
           </p>
         </div>
 
-        {/* UNICUL BUTON DIN HEADER: Programează Ședință */}
-        <div>
-          <button
-            onClick={() => openAddModal()}
-            style={{
-              padding: '10px 22px', cursor: 'pointer',
-              backgroundColor: BRAND_PURPLE, color: '#ffffff',
-              border: 'none', borderRadius: '8px', fontWeight: '700',
-              fontSize: '13px', display: 'flex', alignItems: 'center',
-              gap: '8px', boxShadow: '0 2px 6px rgba(90,61,92,0.25)',
-              transition: 'background 0.15s'
-            }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = BRAND_PURPLE_HOV}
-            onMouseLeave={e => e.currentTarget.style.backgroundColor = BRAND_PURPLE}
-          >
-            + Programează Ședință
-          </button>
-        </div>
+        <button
+          onClick={() => openAddModal()}
+          style={{
+            padding: '10px 22px',
+            cursor: 'pointer',
+            backgroundColor: BRAND_PURPLE,
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '8px',
+            fontWeight: '700',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            boxShadow: '0 2px 6px rgba(90,61,92,0.25)',
+            transition: 'background 0.15s',
+          }}
+          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = BRAND_PURPLE_HOV; }}
+          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = BRAND_PURPLE; }}
+        >
+          + Programează Ședință
+        </button>
       </div>
 
-      {/* ══════════════════ TAB-URILE & CĂUTAREA FLUENTĂ ══════════════════ */}
-      <div style={{
-        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        marginBottom: '22px', flexWrap: 'wrap', gap: '14px'
-      }}>
-        {/* Tab-uri: Agendă și Vedere Lunară */}
+      {/* Tab-uri & Filtre */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '22px', flexWrap: 'wrap', gap: '14px' }}>
         <div style={{ display: 'flex', gap: '4px', backgroundColor: '#f1f5f9', padding: '4px', borderRadius: '10px' }}>
           {[
             { id: 'agenda', icon: '📋', label: `Agendă (${agendaEvents.length})` },
-            { id: 'month',  icon: '📅', label: 'Vedere Lunară' }
-          ].map(tab => (
+            { id: 'month', icon: '📅', label: 'Vedere Lunară' },
+          ].map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
@@ -764,19 +640,14 @@ function Calendar({ currentUser }) {
           ))}
         </div>
 
-        {/* Căutare Rapidă + Filtre pentru Agendă (Video / Evenimente / Perioadă) */}
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-
-          {/* Câmp Căutare */}
           <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-            <span style={{ position: 'absolute', left: '10px', fontSize: '13px', color: '#94a3b8', pointerEvents: 'none' }}>
-              🔍
-            </span>
+            <span style={{ position: 'absolute', left: '10px', fontSize: '13px', color: '#94a3b8', pointerEvents: 'none' }}>🔍</span>
             <input
               type="text"
               placeholder="Căutare ședință..."
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
+              onChange={(e) => setSearchQuery(e.target.value)}
               style={{
                 ...corporateInputStyle,
                 width: '180px',
@@ -784,7 +655,7 @@ function Calendar({ currentUser }) {
                 paddingRight: searchQuery ? '28px' : '10px',
                 paddingTop: '7px',
                 paddingBottom: '7px',
-                fontSize: '13px'
+                fontSize: '13px',
               }}
             />
             {searchQuery && (
@@ -792,10 +663,20 @@ function Calendar({ currentUser }) {
                 onClick={() => setSearchQuery('')}
                 title="Șterge text"
                 style={{
-                  position: 'absolute', right: '8px', background: '#e2e8f0',
-                  border: 'none', borderRadius: '50%', width: '18px', height: '18px',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: '10px', fontWeight: '800', color: '#475569', cursor: 'pointer'
+                  position: 'absolute',
+                  right: '8px',
+                  background: '#e2e8f0',
+                  border: 'none',
+                  borderRadius: '50%',
+                  width: '18px',
+                  height: '18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '10px',
+                  fontWeight: '800',
+                  color: '#475569',
+                  cursor: 'pointer',
                 }}
               >
                 ✕
@@ -803,22 +684,24 @@ function Calendar({ currentUser }) {
             )}
           </div>
 
-          {/* Filtru Tip: Toate | Conferințe Video | Evenimente */}
           <div style={{ display: 'flex', gap: '3px', backgroundColor: '#f8fafc', border: BORDER_LIGHT, padding: '3px', borderRadius: '8px' }}>
             {[
-              { id: 'all',    label: `Toate (${events.length})` },
-              { id: 'video',  label: `🎥 Video (${videoEventsCount})` },
-              { id: 'events', label: `📅 Evenimente (${Math.max(0, events.length - videoEventsCount)})` }
-            ].map(f => (
+              { id: 'all', label: `Toate (${periodScopedEvents.length})` },
+              { id: 'video', label: `🎥 Video (${videoEventsCount})` },
+              { id: 'events', label: `📅 Evenimente (${Math.max(0, periodScopedEvents.length - videoEventsCount)})` },
+            ].map((f) => (
               <button
                 key={f.id}
                 onClick={() => setFilterType(f.id)}
                 style={{
-                  padding: '5px 11px', border: 'none', borderRadius: '6px',
-                  cursor: 'pointer', fontWeight: '600', fontSize: '12px',
+                  padding: '5px 11px',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontWeight: '600',
+                  fontSize: '12px',
                   backgroundColor: filterType === f.id ? PRIMARY_NAVY : 'transparent',
                   color: filterType === f.id ? '#ffffff' : '#64748b',
-                  transition: 'all 0.15s ease'
                 }}
               >
                 {f.label}
@@ -826,958 +709,112 @@ function Calendar({ currentUser }) {
             ))}
           </div>
 
-          {/* Filtru Perioadă: Active | Astăzi | Trecute */}
           <div style={{ display: 'flex', gap: '3px', backgroundColor: '#f8fafc', border: BORDER_LIGHT, padding: '3px', borderRadius: '8px' }}>
             {[
-              { id: 'all',   label: 'Active' },
+              { id: 'all', label: 'Active' },
               { id: 'today', label: 'Astăzi' },
-              { id: 'past',  label: 'Trecute' }
-            ].map(f => (
+              { id: 'past', label: 'Trecute' },
+            ].map((f) => (
               <button
                 key={f.id}
                 onClick={() => setQuickFilter(f.id)}
                 style={{
-                  padding: '5px 11px', border: 'none', borderRadius: '6px',
-                  cursor: 'pointer', fontWeight: '600', fontSize: '12px',
+                  padding: '5px 11px',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontWeight: '600',
+                  fontSize: '12px',
                   backgroundColor: quickFilter === f.id ? BRAND_PURPLE : 'transparent',
                   color: quickFilter === f.id ? '#ffffff' : '#64748b',
-                  transition: 'all 0.15s ease'
                 }}
               >
                 {f.label}
               </button>
             ))}
           </div>
-
         </div>
       </div>
 
-      {/* ══════════════════ TAB 1: AGENDĂ CORPORATISTĂ (TABULARĂ / LISTĂ) ══════════════════ */}
       {activeTab === 'agenda' && (
-        <div style={{ backgroundColor: CARD_BG, borderRadius: RADIUS_LG, border: BORDER_LIGHT, boxShadow: CARD_SHADOW, overflow: 'hidden', animation: 'fadeIn 0.25s ease' }}>
-
-          <div style={{ padding: '18px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '16px', color: PRIMARY_NAVY, fontWeight: '700' }}>
-                Program Ședințe Echipă
-              </h3>
-              <span style={{ fontSize: '13px', color: '#64748b' }}>
-                Invitațiile sunt expediate automat prin contul oficial <strong>proiect.is19@gmail.com</strong>
-              </span>
-            </div>
-            <button
-              onClick={() => openAddModal()}
-              style={{ padding: '8px 16px', backgroundColor: BRAND_PURPLE, color: '#fff', border: 'none', borderRadius: '6px', fontWeight: '600', fontSize: '13px', cursor: 'pointer' }}
-            >
-              + Adaugă Ședință
-            </button>
-          </div>
-
-          {agendaEvents.length === 0 ? (
-            <div style={{ padding: '60px 24px', textAlign: 'center', color: '#64748b' }}>
-              <div style={{ fontSize: '36px', marginBottom: '12px' }}>📅</div>
-              <p style={{ margin: 0, fontSize: '14px', fontWeight: '600' }}>
-                Nicio ședință înregistrată {searchQuery ? `pentru căutarea „${searchQuery}”` : ''}.
-              </p>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {agendaEvents.map((ev, index) => {
-                const isLive  = isMeetingLiveNow(ev);
-                const relDate = formatRelativeDate(ev.date);
-                const dayName = getDayName(ev.date);
-                const isPast  = ev.date < todayKey;
-                const meetUrl = ev.meetLink || 'https://meet.google.com/new';
-
-                return (
-                  <div
-                    key={ev.id}
-                    style={{
-                      padding: '16px 24px',
-                      borderBottom: index < agendaEvents.length - 1 ? '1px solid #f1f5f9' : 'none',
-                      borderLeft: (ev.hasGoogleMeet || (ev.meetLink && ev.meetLink.includes('meet'))) ? '3px solid #1a73e8' : '3px solid #5a3d5c',
-                      backgroundColor: isLive ? '#fef2f2' : '#ffffff',
-                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                      gap: '20px', flexWrap: 'wrap',
-                      opacity: isPast ? 0.75 : 1,
-                      transition: 'background-color 0.15s ease'
-                    }}
-                    onMouseEnter={e => { if (!isLive) e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                    onMouseLeave={e => { if (!isLive) e.currentTarget.style.backgroundColor = '#ffffff'; }}
-                  >
-                    {/* Interval orar & Dată */}
-                    <div style={{ minWidth: '150px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{
-                          fontSize: '12px', fontWeight: '700',
-                          color: isLive ? '#dc2626' : PRIMARY_NAVY,
-                          backgroundColor: isLive ? '#fee2e2' : '#f1f5f9',
-                          border: isLive ? '1px solid #fecaca' : '1px solid #e2e8f0',
-                          padding: '3px 8px', borderRadius: '6px',
-                          letterSpacing: '0.02em'
-                        }}>
-                          {ev.allDay ? 'Toată ziua' : `${ev.startTime} – ${ev.endTime}`}
-                        </span>
-                        {isLive && (
-                          <span style={{ fontSize: '10px', backgroundColor: '#dc2626', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                            LIVE
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', fontWeight: '500' }}>
-                        {dayName}, {ev.date}
-                        {relDate && <span style={{ marginLeft: '6px', color: '#2563eb', fontWeight: '600' }}>({relDate})</span>}
-                      </div>
-                    </div>
-
-                    {/* Subiect & Detalii */}
-                    <div style={{ flex: 1, minWidth: '240px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '15px', fontWeight: '600', color: PRIMARY_NAVY }}>
-                          {ev.title}
-                        </span>
-                        {ev.isDelayed && (
-                          <span style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            backgroundColor: '#fef3c7',
-                            border: '1px solid #fde68a',
-                            color: '#b45309',
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            fontSize: '11px',
-                            fontWeight: '700'
-                          }}>
-                            ⏳ AMÂNATĂ {ev.delayReason ? `(${ev.delayReason})` : ''}
-                          </span>
-                        )}
-                      </div>
-
-                      {ev.description && (
-                        <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b', lineHeight: 1.4 }}>
-                          {ev.description}
-                        </p>
-                      )}
-
-                      {ev.isDelayed && (
-                        <div style={{ marginTop: '5px', fontSize: '12px', color: '#b45309', fontWeight: '500' }}>
-                          ⚠️ Notă: Organizatorul a decalat această ședință.
-                        </div>
-                      )}
-
-                      {ev.attendees && (
-                        <div style={{ marginTop: '6px', fontSize: '12px', color: '#475569', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span style={{ fontWeight: '600', color: '#94a3b8' }}>Participanți:</span>
-                          {ev.attendees.split(',').map((email, i) => (
-                            <span key={i} style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', color: '#334155', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '500' }}>
-                              {email.trim()}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Acțiuni Corporatiste: Conectare Meet + Retrimite Invitații + Amânare */}
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <a
-                        href={meetUrl}
-                        target="_blank" rel="noreferrer"
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: '6px',
-                          fontSize: '12px', backgroundColor: isLive ? '#dc2626' : '#1a73e8', color: '#ffffff',
-                          padding: '7px 14px', borderRadius: '6px', fontWeight: '600',
-                          textDecoration: 'none', whiteSpace: 'nowrap',
-                          boxShadow: isLive ? '0 1px 4px rgba(220,38,38,0.3)' : '0 1px 2px rgba(26,115,232,0.2)',
-                          transition: 'background-color 0.15s ease'
-                        }}
-                        onMouseEnter={e => (e.currentTarget.style.backgroundColor = isLive ? '#b91c1c' : '#1557b0')}
-                        onMouseLeave={e => (e.currentTarget.style.backgroundColor = isLive ? '#dc2626' : '#1a73e8')}
-                      >
-                        {isLive ? '🔴 Conectare Live' : '🎥 Intră în Meet'}
-                      </a>
-
-                      {/* Buton Amânare (Admin sau Creator ședință) */}
-                      {canModifyMeeting(ev) && (
-                        ev.isDelayed ? (
-                          <button
-                            onClick={() => handleSaveDelay(ev, '')}
-                            title="Resetează amânarea și revino la programul normal"
-                            style={{
-                              padding: '7px 10px', backgroundColor: '#fef3c7',
-                              border: '1px solid #fde68a', color: '#b45309',
-                              borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: '600',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            ↺ Anulează Amânarea
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => { setDelayModalEvent(ev); setDelayInput('15 minute'); }}
-                            title="Marchează ședința ca amânată pentru participanți (fără email automat)"
-                            style={{
-                              padding: '7px 10px', backgroundColor: '#fff7ed',
-                              border: '1px solid #fed7aa', color: '#c2410c',
-                              borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: '600',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            ⏳ Amână
-                          </button>
-                        )
-                      )}
-
-                      {ev.attendees && (
-                        <button
-                          onClick={() => handleResendInvites(ev)}
-                          title="Retrimite invitația pe email tuturor participanților prin contul proiect.is19@gmail.com"
-                          style={{
-                            fontSize: '12px', backgroundColor: '#ffffff', color: '#334155',
-                            border: BORDER_LIGHT, padding: '7px 12px', borderRadius: '6px',
-                            fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap',
-                            transition: 'background-color 0.15s ease'
-                          }}
-                          onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#f8fafc')}
-                          onMouseLeave={e => (e.currentTarget.style.backgroundColor = '#ffffff')}
-                        >
-                          ✉️ Retrimite Invitație
-                        </button>
-                      )}
-
-                      <button
-                        onClick={() => copyToClipboard(meetUrl)}
-                        title="Copiază link-ul conferinței"
-                        style={{ padding: '7px 10px', backgroundColor: '#ffffff', border: BORDER_LIGHT, color: '#475569', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: '500' }}
-                      >
-                        Copiază Link
-                      </button>
-
-                      <button
-                        onClick={() => handleEditClick(ev)}
-                        title="Modifică ședință"
-                        style={{ padding: '7px 10px', backgroundColor: '#ffffff', border: BORDER_LIGHT, color: '#475569', borderRadius: '6px', cursor: 'pointer', fontSize: '12px', fontWeight: '500' }}
-                      >
-                        Editează
-                      </button>
-
-                      <button
-                        onClick={() => handleDeleteEvent(ev)}
-                        title="Șterge ședință"
-                        style={{ padding: '7px 10px', backgroundColor: '#fff1f2', color: '#e11d48', border: '1px solid #ffe4e6', borderRadius: '6px', cursor: 'pointer', fontWeight: '700', fontSize: '12px' }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <CalendarAgendaView
+          agendaEvents={agendaEvents}
+          searchQuery={searchQuery}
+          todayKey={todayKey}
+          isMeetingLiveNow={isMeetingLiveNow}
+          canModifyMeeting={canModifyMeeting}
+          onJoinMeet={handleJoinMeet}
+          onSaveDelay={handleSaveDelay}
+          onOpenDelayModal={(ev) => { setDelayModalEvent(ev); setDelayInput('15 minute'); }}
+          onResendInvites={handleResendInvites}
+          onCopyMeetLink={copyToClipboard}
+          onEditEvent={handleEditClick}
+          onDeleteEvent={handleDeleteEvent}
+        />
       )}
 
-      {/* ══════════════════ TAB 2: VEDERE LUNARĂ ══════════════════ */}
       {activeTab === 'month' && (
-        <div style={{ backgroundColor: CARD_BG, borderRadius: RADIUS_LG, padding: '24px', border: BORDER_LIGHT, boxShadow: CARD_SHADOW, animation: 'fadeIn 0.25s ease' }}>
-
-          {/* Butoane navigație lună cu lună (Fără sărituri de an) */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', position: 'relative' }}>
-              <button
-                onClick={() => setCurrentDate(new Date(year, month - 1, 1))}
-                title="Luna anterioară"
-                style={{ padding: '7px 14px', cursor: 'pointer', backgroundColor: '#ffffff', border: BORDER_LIGHT, borderRadius: '6px', fontWeight: '800', fontSize: '13px', color: PRIMARY_NAVY }}
-              >
-                ◀
-              </button>
-              <button
-                onClick={() => { const n = new Date(); setCurrentDate(n); setSelectedDate(todayKey); }}
-                style={{ padding: '7px 16px', cursor: 'pointer', backgroundColor: PRIMARY_NAVY, color: '#fff', border: 'none', borderRadius: '6px', fontWeight: '600', fontSize: '13px' }}
-              >
-                Astăzi
-              </button>
-              <button
-                onClick={() => setCurrentDate(new Date(year, month + 1, 1))}
-                title="Luna următoare"
-                style={{ padding: '7px 14px', cursor: 'pointer', backgroundColor: '#ffffff', border: BORDER_LIGHT, borderRadius: '6px', fontWeight: '800', fontSize: '13px', color: PRIMARY_NAVY }}
-              >
-                ▶
-              </button>
-
-              {/* Click pe lună sau an */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginLeft: '10px', position: 'relative' }} onClick={e => e.stopPropagation()}>
-                {/* Lună - click */}
-                <span
-                  onClick={() => { setShowMonthPicker(p => !p); setShowYearPicker(false); }}
-                  style={{ fontSize: '18px', fontWeight: '800', color: PRIMARY_NAVY, cursor: 'pointer', padding: '4px 8px', borderRadius: '6px', userSelect: 'none', transition: 'background 0.15s' }}
-                  onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f1f5f9'}
-                  onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
-                >
-                  {monthNames[month]}
-                </span>
-                {/* An - click */}
-                <span
-                  onClick={() => { setShowYearPicker(p => !p); setShowMonthPicker(false); }}
-                  style={{ fontSize: '18px', fontWeight: '800', color: PRIMARY_NAVY, cursor: 'pointer', padding: '4px 8px', borderRadius: '6px', userSelect: 'none', transition: 'background 0.15s' }}
-                  onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f1f5f9'}
-                  onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
-                >
-                  {year}
-                </span>
-
-                {/* Picker Luni */}
-                {showMonthPicker && (
-                  <div style={{
-                    position: 'absolute', top: '42px', left: 0, zIndex: 9999,
-                    backgroundColor: '#ffffff', borderRadius: '12px',
-                    boxShadow: '0 8px 32px rgba(0,0,0,0.14)', border: '1px solid #e2e8f0',
-                    padding: '12px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px',
-                    minWidth: '220px', animation: 'popIn 0.15s ease'
-                  }}>
-                    {monthNames.map((mn, mi) => (
-                      <button
-                        key={mn}
-                        onClick={() => { setCurrentDate(new Date(year, mi, 1)); setShowMonthPicker(false); }}
-                        style={{
-                          padding: '8px 10px', borderRadius: '8px', border: 'none', cursor: 'pointer',
-                          backgroundColor: mi === month ? '#5a3d5c' : '#f8fafc',
-                          color: mi === month ? '#fff' : PRIMARY_NAVY,
-                          fontWeight: mi === month ? '700' : '500',
-                          fontSize: '13px', transition: 'all 0.1s'
-                        }}
-                        onMouseEnter={e => { if (mi !== month) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-                        onMouseLeave={e => { if (mi !== month) e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                      >
-                        {mn.substring(0, 3)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Picker Ani */}
-                {showYearPicker && (
-                  <div style={{
-                    position: 'absolute', top: '42px', left: '110px', zIndex: 9999,
-                    backgroundColor: '#ffffff', borderRadius: '12px',
-                    boxShadow: '0 8px 32px rgba(0,0,0,0.14)', border: '1px solid #e2e8f0',
-                    padding: '12px', display: 'flex', flexDirection: 'column', gap: '4px',
-                    minWidth: '110px', animation: 'popIn 0.15s ease'
-                  }}>
-                    {Array.from({ length: 11 }, (_, i) => year - 5 + i).map(yr => (
-                      <button
-                        key={yr}
-                        onClick={() => { setCurrentDate(new Date(yr, month, 1)); setShowYearPicker(false); }}
-                        style={{
-                          padding: '7px 12px', borderRadius: '8px', border: 'none', cursor: 'pointer',
-                          backgroundColor: yr === year ? '#5a3d5c' : '#f8fafc',
-                          color: yr === year ? '#fff' : PRIMARY_NAVY,
-                          fontWeight: yr === year ? '700' : '500',
-                          fontSize: '14px', transition: 'all 0.1s'
-                        }}
-                        onMouseEnter={e => { if (yr !== year) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-                        onMouseLeave={e => { if (yr !== year) e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                      >
-                        {yr}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Antet Zile */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px', textAlign: 'center', marginBottom: '8px' }}>
-            {daysOfWeek.map(d => (
-              <div key={d} style={{ fontWeight: '700', color: '#64748b', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '4px 0' }}>
-                {d}
-              </div>
-            ))}
-          </div>
-
-          {/* Grilă Lunar */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px' }}>
-            {Array.from({ length: startingOffset }).map((_, i) => (
-              <div key={`off-${i}`} style={{ minHeight: '105px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #e2e8f0' }} />
-            ))}
-
-            {Array.from({ length: daysInMonth }).map((_, idx) => {
-              const day      = idx + 1;
-              const dateKey  = formatDateKey(day);
-              const isSel    = selectedDate === dateKey;
-              const isToday  = todayKey    === dateKey;
-              const isHov    = hoveredDay  === dateKey;
-              const dayEvs   = events
-                .filter(ev => ev.date === dateKey)
-                .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
-
-              return (
-                <div
-                  key={day}
-                  onClick={() => { setSelectedDate(dateKey); setInspectorOpen(true); }}
-                  onMouseEnter={() => setHoveredDay(dateKey)}
-                  onMouseLeave={() => setHoveredDay(null)}
-                  style={{
-                    minHeight: '105px', padding: '8px',
-                    borderRadius: '8px',
-                    border: isSel ? `2px solid ${BRAND_PURPLE}` : isToday ? '2px solid #2563eb' : BORDER_LIGHT,
-                    backgroundColor: isSel ? '#faf5ff' : isHov ? '#f8fafc' : '#ffffff',
-                    cursor: 'pointer', display: 'flex', flexDirection: 'column',
-                    transition: 'all 0.12s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <span style={{
-                      fontWeight: isToday || isSel ? '700' : '600',
-                      fontSize: '13px',
-                      color: isToday ? '#2563eb' : isSel ? BRAND_PURPLE : PRIMARY_NAVY
-                    }}>
-                      {day}
-                    </span>
-                    {isToday && (
-                      <span style={{ fontSize: '9px', backgroundColor: '#2563eb', color: '#fff', padding: '1px 5px', borderRadius: '4px', fontWeight: '700' }}>
-                        Astăzi
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', overflow: 'hidden' }}>
-                    {dayEvs.slice(0, 3).map(ev => {
-                      const isLive = isMeetingLiveNow(ev);
-                      return (
-                        <div
-                          key={ev.id}
-                          style={{
-                            fontSize: '11px',
-                            backgroundColor: isLive ? '#fee2e2' : '#f1f5f9',
-                            color: isLive ? '#dc2626' : PRIMARY_NAVY,
-                            borderLeft: `3px solid ${isLive ? '#dc2626' : '#64748b'}`,
-                            padding: '2px 5px', borderRadius: '4px',
-                            whiteSpace: 'nowrap', overflow: 'hidden',
-                            textOverflow: 'ellipsis', fontWeight: '600'
-                          }}
-                        >
-                          {!ev.allDay && ev.startTime ? `${ev.startTime} ` : ''}{ev.title}
-                        </div>
-                      );
-                    })}
-                    {dayEvs.length > 3 && (
-                      <span style={{ fontSize: '10px', color: '#64748b', fontWeight: '600', paddingLeft: '4px' }}>
-                        +{dayEvs.length - 3} altele
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ══════════════════ MODAL AMÂNARE ȘEDINȚĂ (DELAYED - FĂRĂ EMAIL) ══════════════════ */}
-      {delayModalEvent && (
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            backgroundColor: 'rgba(15,23,42,0.6)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            zIndex: 10001, padding: '20px'
+        <CalendarMonthGrid
+          year={year}
+          month={month}
+          todayKey={todayKey}
+          selectedDate={selectedDate}
+          events={events}
+          isMeetingLiveNow={isMeetingLiveNow}
+          showMonthPicker={showMonthPicker}
+          showYearPicker={showYearPicker}
+          onToggleMonthPicker={() => { setShowMonthPicker((p) => !p); setShowYearPicker(false); }}
+          onToggleYearPicker={() => { setShowYearPicker((p) => !p); setShowMonthPicker(false); }}
+          onSelectDate={setSelectedDate}
+          onChangeMonthYear={(y, m) => {
+            setCurrentDate(new Date(y, m, 1));
+            setShowMonthPicker(false);
+            setShowYearPicker(false);
           }}
-          onClick={() => setDelayModalEvent(null)}
-        >
-          <div
-            style={{
-              backgroundColor: '#ffffff',
-              borderRadius: '14px',
-              padding: '24px 28px',
-              maxWidth: '460px',
-              width: '100%',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
-              border: BORDER_LIGHT
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '17px', color: PRIMARY_NAVY, fontWeight: '700' }}>
-                  ⏳ Amână Ședința
-                </h3>
-                <span style={{ fontSize: '13px', color: '#64748b' }}>
-                  {delayModalEvent.title}
-                </span>
-              </div>
-              <button
-                onClick={() => setDelayModalEvent(null)}
-                style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#94a3b8' }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ marginBottom: '16px', fontSize: '13px', color: '#92400e', lineHeight: 1.5, backgroundColor: '#fffbeb', border: '1px solid #fde68a', padding: '12px 14px', borderRadius: '8px' }}>
-              <strong>Notă:</strong> Ședința va apărea cu eticheta <strong>AMÂNATĂ / DELAYED</strong> pentru toți participanții invitați. <em>(Nu se trimite email automat conform cerinței).</em>
-            </div>
-
-            <div style={{ marginBottom: '16px' }}>
-              <label style={corporateLabelStyle}>Presetări Rapide</label>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {['10 minute', '15 minute', '30 minute', '1 oră', 'Decalată'].map(preset => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setDelayInput(preset)}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '6px',
-                      border: delayInput === preset ? '1px solid #d97706' : BORDER_LIGHT,
-                      backgroundColor: delayInput === preset ? '#fef3c7' : '#f8fafc',
-                      color: delayInput === preset ? '#b45309' : '#334155',
-                      fontSize: '12px',
-                      fontWeight: '600',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    +{preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ marginBottom: '20px' }}>
-              <label style={corporateLabelStyle}>Motiv / Timp întârziere afișat participanților</label>
-              <input
-                type="text"
-                value={delayInput}
-                onChange={e => setDelayInput(e.target.value)}
-                placeholder="Ex: 15 minute / Discutăm la :45"
-                style={corporateInputStyle}
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => setDelayModalEvent(null)}
-                style={{ padding: '9px 16px', backgroundColor: '#ffffff', border: BORDER_LIGHT, borderRadius: '6px', fontWeight: '600', fontSize: '13px', cursor: 'pointer', color: '#475569' }}
-              >
-                Anulează
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSaveDelay(delayModalEvent, delayInput)}
-                style={{ padding: '9px 18px', backgroundColor: '#d97706', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: '700', fontSize: '13px', cursor: 'pointer', boxShadow: '0 1px 3px rgba(217,119,6,0.3)' }}
-              >
-                Confirmă Amânarea
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ══════════════════ MODAL PROGRAMARE ȘEDINȚĂ (CORPORATIST) ══════════════════ */}
-      {showEventModal && (
-        <div
-          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10001, padding: '20px' }}
-          onClick={() => setShowEventModal(false)}
-        >
-          <div
-            style={{ backgroundColor: '#ffffff', borderRadius: '14px', padding: '28px', maxWidth: '500px', width: '100%', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 20px 40px rgba(0,0,0,0.2)' }}
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Antet Modal */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid #f1f5f9', paddingBottom: '14px' }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '17px', color: PRIMARY_NAVY, fontWeight: '700' }}>
-                  {editingId ? 'Editare Detalii Ședință' : 'Programare Ședință de Lucru'}
-                </h3>
-                <span style={{ fontSize: '12px', color: '#64748b' }}>
-                  Expediere automată a invitației prin <strong>proiect.is19@gmail.com</strong>
-                </span>
-              </div>
-              <button onClick={() => setShowEventModal(false)} style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#94a3b8' }}>✕</button>
-            </div>
-
-            <form onSubmit={handleSaveEvent} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-
-              {/* 1. Titlu */}
-              <div>
-                <label style={corporateLabelStyle}>Subiect / Titlu Ședință *</label>
-                <input
-                  type="text"
-                  placeholder="ex: Ședință Evaluare Etapa 2 Proiect IS"
-                  value={eventForm.title}
-                  onChange={e => setEventForm({ ...eventForm, title: e.target.value })}
-                  required
-                  autoFocus
-                  style={corporateInputStyle}
-                />
-              </div>
-
-              {/* 2. Dată */}
-              <div>
-                <label style={corporateLabelStyle}>Dată Desfășurare</label>
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={e => setSelectedDate(e.target.value)}
-                  required
-                  style={corporateInputStyle}
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#334155', cursor: 'pointer', fontWeight: '600' }}>
-                  <input
-                    type="checkbox"
-                    checked={eventForm.allDay}
-                    onChange={e => setEventForm({ ...eventForm, allDay: e.target.checked })}
-                    style={{ width: '16px', height: '16px', accentColor: BRAND_PURPLE }}
-                  />
-                  Ședință pentru întreaga zi
-                </label>
-              </div>
-
-              {!eventForm.allDay && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={corporateLabelStyle}>Ora Început</label>
-                    <input
-                      type="time"
-                      value={eventForm.startTime}
-                      onChange={e => setEventForm({ ...eventForm, startTime: e.target.value })}
-                      style={corporateInputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={corporateLabelStyle}>Ora Încheiere</label>
-                    <input
-                      type="time"
-                      value={eventForm.endTime}
-                      onChange={e => setEventForm({ ...eventForm, endTime: e.target.value })}
-                      style={corporateInputStyle}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* 3. Google Meet Link */}
-              <div style={{
-                backgroundColor: '#f8fafc',
-                border: BORDER_LIGHT,
-                borderRadius: '8px', padding: '14px'
-              }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: PRIMARY_NAVY, cursor: 'pointer', fontWeight: '700' }}>
-                  <input
-                    type="checkbox"
-                    checked={eventForm.hasGoogleMeet}
-                    onChange={e => setEventForm({ ...eventForm, hasGoogleMeet: e.target.checked })}
-                    style={{ width: '16px', height: '16px', accentColor: '#2563eb' }}
-                  />
-                  Conferință Google Meet integrată
-                </label>
-
-                {eventForm.hasGoogleMeet && (
-                  <div style={{ marginTop: '10px' }}>
-                    <input
-                      type="url"
-                      placeholder="Link Google Meet (implicit: meet.google.com/new)"
-                      value={eventForm.meetLink}
-                      onChange={e => setEventForm({ ...eventForm, meetLink: e.target.value })}
-                      style={{ ...corporateInputStyle, fontSize: '13px' }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 4. Invitați (Email-uri) */}
-              <div>
-                <label style={corporateLabelStyle}>
-                  Participanți (Adrese Email, separate prin virgulă)
-                </label>
-                <input
-                  type="text"
-                  placeholder="coleg1@gmail.com, coleg2@gmail.com"
-                  value={eventForm.attendees}
-                  onChange={e => setEventForm({ ...eventForm, attendees: e.target.value })}
-                  style={corporateInputStyle}
-                />
-              </div>
-
-              {/* 5. Opțiune automată de trimitere pe email */}
-              {eventForm.attendees && (
-                <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '10px 14px' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#166534', cursor: 'pointer', fontWeight: '600' }}>
-                    <input
-                      type="checkbox"
-                      checked={eventForm.sendEmailAutomatically}
-                      onChange={e => setEventForm({ ...eventForm, sendEmailAutomatically: e.target.checked })}
-                      style={{ width: '16px', height: '16px', accentColor: '#166534' }}
-                    />
-                    Trimite automat invitațiile prin email de la proiect.is19@gmail.com
-                  </label>
-                </div>
-              )}
-
-              {/* 6. Descriere / Agendă */}
-              <div>
-                <label style={corporateLabelStyle}>Agendă Ședință / Note (Opțional)</label>
-                <textarea
-                  placeholder="Obiective și teme discutate..."
-                  value={eventForm.description}
-                  onChange={e => setEventForm({ ...eventForm, description: e.target.value })}
-                  rows={2}
-                  style={{ ...corporateInputStyle, resize: 'vertical' }}
-                />
-              </div>
-
-              {/* Butoane Salvare */}
-              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '8px', borderTop: '1px solid #f1f5f9', paddingTop: '14px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowEventModal(false)}
-                  style={{
-                    padding: '9px 16px', backgroundColor: '#ffffff',
-                    color: '#64748b', border: BORDER_LIGHT, borderRadius: '6px',
-                    fontWeight: '600', cursor: 'pointer', fontSize: '13px'
-                  }}
-                >
-                  Anulează
-                </button>
-
-                <button
-                  type="submit"
-                  style={{
-                    padding: '9px 22px', backgroundColor: BRAND_PURPLE,
-                    color: '#ffffff', border: 'none', borderRadius: '6px',
-                    fontWeight: '700', fontSize: '13px', cursor: 'pointer'
-                  }}
-                >
-                  {editingId ? 'Salvează Modificările' : 'Confirmă & Trimite Invitații'}
-                </button>
-              </div>
-
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ══════════════════ MODAL POP-UP INSPECTARE ZI (ISTORIC & ȘEDINȚE COMPLETE) ══════════════════ */}
-      {inspectorOpen && (
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            backgroundColor: 'rgba(15,23,42,0.6)',
-            backdropFilter: 'blur(10px)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            zIndex: 10000, padding: '20px'
+          onGoToday={() => {
+            const n = new Date();
+            setCurrentDate(n);
+            setSelectedDate(todayKey);
           }}
-          onClick={() => setInspectorOpen(false)}
-        >
-          <div
-            style={{
-              backgroundColor: '#ffffff',
-              borderRadius: '16px',
-              padding: '24px 26px',
-              maxWidth: '470px',
-              width: '92%',
-              maxHeight: '85vh',
-              overflowY: 'auto',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-              border: BORDER_LIGHT,
-              animation: 'popIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Antet Pop-up */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '18px', borderBottom: '1px solid #f1f5f9', paddingBottom: '14px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <h3 style={{ margin: 0, fontSize: '18px', color: PRIMARY_NAVY, fontWeight: '800' }}>
-                    📅 {getDayName(selectedDate)}, {selectedDate}
-                  </h3>
-                  {selectedDate < todayKey && (
-                    <span style={{ fontSize: '11px', backgroundColor: '#f1f5f9', color: '#475569', padding: '2px 8px', borderRadius: '4px', fontWeight: '700' }}>
-                      Arhivă / Trecută
-                    </span>
-                  )}
-                  {selectedDate === todayKey && (
-                    <span style={{ fontSize: '11px', backgroundColor: '#dbeafe', color: '#1d4ed8', padding: '2px 8px', borderRadius: '4px', fontWeight: '700' }}>
-                      Astăzi
-                    </span>
-                  )}
-                </div>
-                <div style={{ fontSize: '13px', color: '#64748b', marginTop: '4px' }}>
-                  {selectedDayEvents.length === 0
-                    ? 'Nicio ședință înregistrată în această zi'
-                    : `${selectedDayEvents.length} ${selectedDayEvents.length === 1 ? 'ședință înregistrată' : 'ședințe înregistrate'}`
-                  }
-                </div>
-              </div>
-              <button
-                onClick={() => setInspectorOpen(false)}
-                style={{ background: '#f1f5f9', border: 'none', borderRadius: '50%', width: '30px', height: '30px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', cursor: 'pointer', color: '#64748b', fontWeight: '700' }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <button
-              onClick={() => { setInspectorOpen(false); openAddModal(selectedDate); }}
-              style={{
-                width: '100%', padding: '10px',
-                backgroundColor: BRAND_PURPLE, color: '#fff',
-                border: 'none', borderRadius: '8px',
-                fontWeight: '700', fontSize: '13px',
-                cursor: 'pointer', marginBottom: '18px',
-                boxShadow: '0 2px 6px rgba(90,61,92,0.25)'
-              }}
-            >
-              + Programează Ședință pe {selectedDate}
-            </button>
-
-            {selectedDayEvents.length === 0 ? (
-              <div style={{ padding: '36px 16px', textAlign: 'center', color: '#94a3b8', backgroundColor: '#f8fafc', borderRadius: '10px', border: '1px dashed #cbd5e1' }}>
-                <div style={{ fontSize: '32px', marginBottom: '8px' }}>☕</div>
-                <div style={{ fontSize: '14px', fontWeight: '600', color: '#475569' }}>
-                  Nicio ședință înregistrată în această zi
-                </div>
-                <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>
-                  {selectedDate < todayKey ? 'Nu au existat întâlniri înregistrate în această dată.' : 'Apasă butonul de mai sus pentru a programa o ședință.'}
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {selectedDayEvents.map(ev => {
-                  const isLive = isMeetingLiveNow(ev);
-                  const isPast = ev.date < todayKey;
-                  const meetUrl = ev.meetLink || 'https://meet.google.com/new';
-
-                  return (
-                    <div
-                      key={ev.id}
-                      style={{
-                        padding: '16px', borderRadius: '10px',
-                        backgroundColor: isLive ? '#fef2f2' : isPast ? '#f8fafc' : '#ffffff',
-                        border: isLive ? '1px solid #fecaca' : BORDER_LIGHT,
-                        borderLeft: `4px solid ${isLive ? '#dc2626' : ev.isDelayed ? '#d97706' : isPast ? '#94a3b8' : '#2563eb'}`
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: '700', color: PRIMARY_NAVY, fontSize: '15px' }}>
-                              {ev.title}
-                            </span>
-                            {isLive && (
-                              <span style={{ fontSize: '10px', backgroundColor: '#dc2626', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                                ● LIVE ACUM
-                              </span>
-                            )}
-                            {ev.isDelayed && (
-                              <span style={{ fontSize: '10px', backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', padding: '2px 6px', borderRadius: '4px', fontWeight: '700' }}>
-                                ⏳ AMÂNATĂ {ev.delayReason ? `(${ev.delayReason})` : ''}
-                              </span>
-                            )}
-                            {isPast && !isLive && (
-                              <span style={{ fontSize: '10px', backgroundColor: '#e2e8f0', color: '#475569', padding: '2px 6px', borderRadius: '4px', fontWeight: '600' }}>
-                                ✓ Încheiată
-                              </span>
-                            )}
-                          </div>
-
-                          <div style={{ fontSize: '12px', color: '#2563eb', fontWeight: '600', marginTop: '4px' }}>
-                            ⏰ {ev.allDay ? 'Toată ziua' : `${ev.startTime} – ${ev.endTime}`}
-                          </div>
-
-                          {ev.description && (
-                            <div style={{ fontSize: '13px', color: '#475569', marginTop: '6px', lineHeight: 1.4 }}>
-                              {ev.description}
-                            </div>
-                          )}
-
-                          {ev.attendees && (
-                            <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px', display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
-                              <span>Participanți:</span>
-                              {ev.attendees.split(',').map((email, i) => (
-                                <span key={i} style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', padding: '1px 6px', borderRadius: '4px', color: '#334155' }}>
-                                  {email.trim()}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <button
-                            onClick={() => { setInspectorOpen(false); handleEditClick(ev); }}
-                            title="Editează ședință"
-                            style={{ background: '#ffffff', border: BORDER_LIGHT, borderRadius: '6px', padding: '5px 8px', cursor: 'pointer', fontSize: '12px' }}
-                          >
-                            ✏️
-                          </button>
-                          <button
-                            onClick={() => handleDeleteEvent(ev)}
-                            title="Șterge ședință"
-                            style={{ background: '#fee2e2', color: '#dc2626', border: 'none', borderRadius: '6px', padding: '5px 8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '12px' }}
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Acțiuni ședință */}
-                      <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap' }}>
-                        {(ev.meetLink || ev.hasGoogleMeet) && (
-                          <a
-                            href={meetUrl}
-                            target="_blank" rel="noreferrer"
-                            style={{
-                              fontSize: '12px',
-                              backgroundColor: isLive ? '#dc2626' : '#1a73e8',
-                              color: '#fff',
-                              padding: '6px 12px', borderRadius: '6px',
-                              fontWeight: '600', textDecoration: 'none'
-                            }}
-                          >
-                            {isLive ? '🔴 Conectare Live' : '🎥 Intră în Meet'}
-                          </a>
-                        )}
-
-                        {canModifyMeeting(ev) && (
-                          ev.isDelayed ? (
-                            <button
-                              onClick={() => handleSaveDelay(ev, '')}
-                              style={{ fontSize: '12px', backgroundColor: '#fef3c7', border: '1px solid #fde68a', color: '#b45309', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}
-                            >
-                              ↺ Resetează Amânarea
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => { setInspectorOpen(false); setDelayModalEvent(ev); setDelayInput('15 minute'); }}
-                              style={{ fontSize: '12px', backgroundColor: '#fff7ed', border: '1px solid #fed7aa', color: '#c2410c', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}
-                            >
-                              ⏳ Amână
-                            </button>
-                          )
-                        )}
-
-                        <button
-                          onClick={() => copyToClipboard(meetUrl)}
-                          style={{ fontSize: '12px', backgroundColor: '#ffffff', border: BORDER_LIGHT, color: '#475569', padding: '6px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: '500' }}
-                        >
-                          Copiază Link
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+          onOpenDayInspector={() => setInspectorOpen(true)}
+        />
       )}
 
+      <MeetingDelayModal
+        delayModalEvent={delayModalEvent}
+        delayInput={delayInput}
+        onChangeDelayInput={setDelayInput}
+        onClose={() => setDelayModalEvent(null)}
+        onConfirmDelay={handleSaveDelay}
+      />
+
+      <MeetingFormModal
+        isOpen={showEventModal}
+        editingId={editingId}
+        selectedDate={selectedDate}
+        eventForm={eventForm}
+        onChangeSelectedDate={setSelectedDate}
+        onChangeEventForm={setEventForm}
+        onClose={() => setShowEventModal(false)}
+        onSubmit={handleSaveEvent}
+      />
+
+      <DayInspectorModal
+        isOpen={inspectorOpen}
+        selectedDate={selectedDate}
+        todayKey={todayKey}
+        selectedDayEvents={selectedDayEvents}
+        isMeetingLiveNow={isMeetingLiveNow}
+        canModifyMeeting={canModifyMeeting}
+        onClose={() => setInspectorOpen(false)}
+        onAddEventForDate={openAddModal}
+        onEditEvent={handleEditClick}
+        onDeleteEvent={handleDeleteEvent}
+        onJoinMeet={handleJoinMeet}
+        onSaveDelay={handleSaveDelay}
+        onOpenDelayModal={(ev) => { setDelayModalEvent(ev); setDelayInput('15 minute'); }}
+        onCopyMeetLink={copyToClipboard}
+      />
     </div>
   );
 }

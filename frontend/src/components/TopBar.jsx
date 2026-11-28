@@ -3,6 +3,34 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { API_BASE_URL, WS_BASE_URL } from '../config.js';
 import SockJS from 'sockjs-client/dist/sockjs.min.js';
 import { Client } from '@stomp/stompjs';
+import { fetchAllCalendarEvents } from '../api/calendarApi.js';
+import {
+  authenticateUser,
+  fetchActiveUsers,
+  fetchUnreadNotifications,
+  markNotificationAsRead,
+} from '../api/profileApi.js';
+import {
+  findUpcomingMeetingReminders,
+  getAlertedMeetingIds,
+  markMeetingReminderAlerted,
+  playNotificationChime,
+  shouldDeliverAlert,
+  triggerDesktopNotification,
+} from '../utils/notificationService.js';
+import {
+  STATUS_LIST,
+  enterMeetSession,
+  getBannerBackgroundStyle,
+  getUserBadges,
+  leaveMeetSession,
+  readActiveMeetSession,
+  readProfileSnapshot,
+  rememberSavedAccount,
+  removeSavedAccount,
+  statusStorageKey,
+  syncScheduledMeetPresence,
+} from '../utils/profileUtils.js';
 
 const POLL_INTERVAL = 15_000;
 
@@ -14,22 +42,6 @@ function getUserColor(str) {
   for (let i = 0; i < str.length; i++) h = str.charCodeAt(i) + ((h << 5) - h);
   return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
 }
-
-const avatarStorageKey = (uid) => `profile_avatar_${uid || 'guest'}`;
-const statusStorageKey = (uid) => `profile_status_${uid || 'guest'}`;
-const bannerColorKey   = (uid) => `profile_banner_${uid || 'guest'}`;
-const displayNameStorageKey  = (uid) => `profile_display_name_${uid  || 'guest'}`;
-const bioStorageKey          = (uid) => `profile_bio_${uid || 'guest'}`;
-const memberSinceStorageKey  = (uid) => `profile_member_since_${uid || 'guest'}`;
-
-const STATUS_LIST = [
-  { id: 'online',    emoji: '🟢', label: 'Online',                  dot: '#22c55e', desc: 'Disponibil pentru echipă' },
-  { id: 'idle',      emoji: '🌙', label: 'Away / Inactiv',           dot: '#f59e0b', desc: 'La o pauză / Absent' },
-  { id: 'dnd',       emoji: '🔴', label: 'Nu deranja (Do Not Disturb)', dot: '#ef4444', desc: 'Fără notificări de lucru' },
-  { id: 'invisible', emoji: '⬜', label: 'Invizibil',                dot: '#94a3b8', desc: 'Vei apărea offline' },
-];
-
-const BANNER_COLORS = ['#5a3d5c','#1d4ed8','#065f46','#991b1b','#7c3aed','#0e7490','#9d174d','#92400e','#0f172a'];
 
 export default function TopBar({ currentUser, setCurrentUser }) {
   const navigate = useNavigate();
@@ -49,39 +61,184 @@ export default function TopBar({ currentUser, setCurrentUser }) {
   const profileRef  = useRef(null);
   const stompClientRef = useRef(null);
 
-  /* ── Profile state ── */
+  /* ── Profile state (sincronizat cu ForMeDashboard) ── */
   const uid      = currentUser?.id;
   const username = currentUser?.username || currentUser?.email || 'User';
-  const email    = currentUser?.email || '';
-  const role     = currentUser?.role  || 'Membru';
   const initial  = username[0].toUpperCase();
   const accentColor = getUserColor(username);
 
-  const [avatar,       setAvatar]       = useState(() => { try { return localStorage.getItem(avatarStorageKey(uid)) || null; } catch { return null; } });
-  const [status,       setStatus]       = useState(() => { try { return JSON.parse(localStorage.getItem(statusStorageKey(uid))) || STATUS_LIST[0]; } catch { return STATUS_LIST[0]; } });
-  const [bannerColor,  setBannerColor]  = useState(() => { try { return localStorage.getItem(bannerColorKey(uid)) || accentColor; } catch { return accentColor; } });
-  const [displayName,  setDisplayName]  = useState(() => { try { return localStorage.getItem(displayNameStorageKey(uid)) || ''; } catch { return ''; } });
-  const [bio,          setBio]          = useState(() => { try { return localStorage.getItem(bioStorageKey(uid)) || ''; } catch { return ''; } });
-  const [memberSince]                   = useState(() => { try { return localStorage.getItem(memberSinceStorageKey(uid)) || '14 Oct 2026'; } catch { return '14 Oct 2026'; } });
+  const [profileSnap, setProfileSnap] = useState(() => readProfileSnapshot(uid, currentUser));
   const [showStatus,   setShowStatus]   = useState(false);
   const [showAccounts, setShowAccounts] = useState(false);
+
+  // Meet activ, alerte pre-ședință (10 min) & Switcher conturi (stil Instagram)
+  const [activeMeet, setActiveMeet] = useState(() => readActiveMeetSession(uid));
+  const [upcomingMeetingAlert, setUpcomingMeetingAlert] = useState(null);
+  const [savedAccounts, setSavedAccounts] = useState(() => rememberSavedAccount(currentUser));
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [addAccForm, setAddAccForm] = useState({ username: '', password: '' });
+  const [addAccError, setAddAccError] = useState('');
+  const [addAccLoading, setAddAccLoading] = useState(false);
+
+  const avatar      = profileSnap.avatar;
+  const status      = profileSnap.status || STATUS_LIST[0];
+  const bannerColor = profileSnap.bannerColor || accentColor;
+  const bannerStyle = profileSnap.bannerStyle || 'gradient';
+  const displayName = profileSnap.rawDisplayName || '';
+  const statusNote  = profileSnap.statusNote || '';
+  const memberSince = profileSnap.memberSince || '14 Oct 2026';
+  const badges      = getUserBadges(currentUser);
 
   // Sync profile when updated from the full profile page
   useEffect(() => {
     const handleProfileSync = () => {
-      try { setAvatar(localStorage.getItem(avatarStorageKey(uid)) || null); } catch {}
-      try { setStatus(JSON.parse(localStorage.getItem(statusStorageKey(uid))) || STATUS_LIST[0]); } catch {}
-      try { setBannerColor(localStorage.getItem(bannerColorKey(uid)) || accentColor); } catch {}
-      try { setDisplayName(localStorage.getItem(displayNameStorageKey(uid)) || ''); } catch {}
-      try { setBio(localStorage.getItem(bioStorageKey(uid)) || ''); } catch {}
+      setProfileSnap(readProfileSnapshot(uid, currentUser));
     };
     window.addEventListener('profile_updated', handleProfileSync);
     return () => window.removeEventListener('profile_updated', handleProfileSync);
-  }, [uid, accentColor]);
+  }, [uid, currentUser]);
+
+  // Redă alertă conform preferințelor & statusului Nu deranja
+  const notifyUserEvent = useCallback((kind, title, body, routePath) => {
+    const snap = readProfileSnapshot(uid, currentUser);
+    const statusId = snap?.status?.id || 'online';
+    const notifPrefs = snap?.notifPrefs || {};
+
+    if (shouldDeliverAlert({ statusId, notifPrefs, kind: 'sound' })) {
+      playNotificationChime(kind);
+    }
+    if (shouldDeliverAlert({ statusId, notifPrefs, kind: 'browser' })) {
+      triggerDesktopNotification({
+        title,
+        body,
+        onClick: routePath ? () => navigate(routePath) : undefined,
+      });
+    }
+  }, [uid, currentUser, navigate]);
+
+  // Verificare globală Meet activ (trecere automată pe „Nu deranja”) + mementouri 10 min înainte
+  const checkActiveMeetPresence = useCallback(async () => {
+    if (!uid) return;
+    let events = [];
+    try {
+      events = await fetchAllCalendarEvents();
+    } catch { /* fallback local only */ }
+    try {
+      const localRaw = JSON.parse(localStorage.getItem('calendar_local_events') || '[]');
+      if (Array.isArray(localRaw)) events = [...events, ...localRaw];
+    } catch { /* ignore */ }
+
+    const currentMeet = syncScheduledMeetPresence(uid, currentUser, events);
+    setActiveMeet(currentMeet);
+
+    const latestSnap = readProfileSnapshot(uid, currentUser);
+    setProfileSnap(latestSnap);
+
+    // Memento cu 10 min înainte de ședințe
+    if (shouldDeliverAlert({ statusId: latestSnap.status?.id, notifPrefs: latestSnap.notifPrefs, kind: 'meeting' })) {
+      const upcoming = findUpcomingMeetingReminders(
+        events,
+        uid,
+        currentUser?.email,
+        new Date(),
+        getAlertedMeetingIds(uid),
+        10
+      );
+      if (upcoming.length > 0) {
+        const nextMeeting = upcoming[0];
+        markMeetingReminderAlerted(uid, nextMeeting.id);
+        setUpcomingMeetingAlert(nextMeeting);
+        notifyUserEvent(
+          'meeting',
+          `Ședință în ${nextMeeting.minutesUntil === 0 ? 'câteva clipe' : `${nextMeeting.minutesUntil} min`}`,
+          `${nextMeeting.title} (${nextMeeting.startTime})`,
+          '/calendar'
+        );
+      }
+    }
+  }, [uid, currentUser, notifyUserEvent]);
+
+  const handleLeaveMeet = () => {
+    leaveMeetSession(uid, activeMeet?.id);
+    setActiveMeet(null);
+    setProfileSnap(readProfileSnapshot(uid, currentUser));
+  };
+
+  // Comutare instant între conturi conectate (stil Instagram)
+  const handleSwitchAccount = async (targetAccount) => {
+    if (!targetAccount?.id || String(targetAccount.id) === String(uid)) return;
+    try {
+      const allUsers = await fetchActiveUsers();
+      const fresh = allUsers.find((u) => String(u.id) === String(targetAccount.id)) || null;
+      if (!fresh && allUsers.length > 0) {
+        setSavedAccounts(removeSavedAccount(targetAccount.id));
+        return;
+      }
+      if (fresh) {
+        rememberSavedAccount(fresh);
+        localStorage.setItem('currentUser', JSON.stringify(fresh));
+        setProfileOpen(false);
+        setShowAccounts(false);
+        if (setCurrentUser) setCurrentUser(fresh);
+        return;
+      }
+    } catch { /* fallback local snapshot if backend temporary offline */ }
+
+    rememberSavedAccount(targetAccount);
+    localStorage.setItem('currentUser', JSON.stringify(targetAccount));
+    setProfileOpen(false);
+    setShowAccounts(false);
+    if (setCurrentUser) setCurrentUser(targetAccount);
+  };
+
+  const handleUnlinkSavedAccount = (e, targetId) => {
+    e.stopPropagation();
+    setSavedAccounts(removeSavedAccount(targetId));
+  };
+
+  const handleAddAccountSubmit = async (e) => {
+    e.preventDefault();
+    if (!addAccForm.username.trim() || !addAccForm.password) {
+      setAddAccError('Completează username-ul și parola.');
+      return;
+    }
+    setAddAccLoading(true);
+    setAddAccError('');
+    try {
+      const authRes = await authenticateUser(addAccForm.username.trim(), addAccForm.password);
+      if (!authRes.ok) {
+        setAddAccError(authRes.error);
+        setAddAccLoading(false);
+        return;
+      }
+
+      const allUsers = await fetchActiveUsers();
+      const targetUser = allUsers.find((u) => u.username === addAccForm.username.trim()) || null;
+
+      if (!targetUser) {
+        setAddAccError('Contul nu a fost găsit sau este arhivat.');
+        setAddAccLoading(false);
+        return;
+      }
+
+      const updatedList = rememberSavedAccount(targetUser);
+      setSavedAccounts(updatedList);
+      localStorage.setItem('currentUser', JSON.stringify(targetUser));
+      setAddAccountOpen(false);
+      setProfileOpen(false);
+      setAddAccForm({ username: '', password: '' });
+      if (setCurrentUser) setCurrentUser(targetUser);
+    } catch {
+      setAddAccError('Eroare de conexiune la server.');
+    } finally {
+      setAddAccLoading(false);
+    }
+  };
 
   const pickStatus = (s) => {
-    setStatus(s); setShowStatus(false);
-    try { localStorage.setItem(statusStorageKey(uid), JSON.stringify(s)); } catch {}
+    setProfileSnap(prev => ({ ...prev, status: s }));
+    setShowStatus(false);
+    try { localStorage.setItem(statusStorageKey(uid), JSON.stringify(s)); } catch { /* ignore storage quota */ }
     window.dispatchEvent(new Event('profile_updated'));
   };
 
@@ -110,11 +267,11 @@ export default function TopBar({ currentUser, setCurrentUser }) {
 
   const fetchCalendarNotifs = useCallback(async () => {
     if (!currentUser?.id) return;
-    try { const res = await fetch(`${API_BASE_URL}/api/notifications/user/${currentUser.id}/unread`); if (res.ok) { const d = await res.json(); setCalendarNotifs(Array.isArray(d) ? d : []); } } catch {}
+    try { const d = await fetchUnreadNotifications(currentUser.id); setCalendarNotifs(d); } catch { /* ignore */ }
   }, [currentUser?.id]);
 
   const handleMarkNotifRead = async (notifId) => {
-    try { await fetch(`${API_BASE_URL}/api/notifications/${notifId}/read`, { method: 'PUT' }); setCalendarNotifs(prev => prev.filter(n => n.id !== notifId)); } catch {}
+    try { await markNotificationAsRead(notifId); setCalendarNotifs(prev => prev.filter(n => n.id !== notifId)); } catch { /* ignore */ }
   };
 
   const fetchInvitations = useCallback(async () => {
@@ -153,13 +310,23 @@ export default function TopBar({ currentUser, setCurrentUser }) {
     fetchInvitations();
     fetchRecentMessages();
     fetchCalendarNotifs();
+    checkActiveMeetPresence();
     const timer = setInterval(() => {
       fetchInvitations();
       fetchRecentMessages();
       fetchCalendarNotifs();
+      checkActiveMeetPresence();
     }, POLL_INTERVAL);
-    return () => clearInterval(timer);
-  }, [fetchInvitations, fetchRecentMessages, fetchCalendarNotifs, currentUser?.id]);
+
+    const onMeetUpdate = () => checkActiveMeetPresence();
+    window.addEventListener('meet_presence_updated', onMeetUpdate);
+    window.addEventListener('calendar_events_updated', onMeetUpdate);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('meet_presence_updated', onMeetUpdate);
+      window.removeEventListener('calendar_events_updated', onMeetUpdate);
+    };
+  }, [fetchInvitations, fetchRecentMessages, fetchCalendarNotifs, checkActiveMeetPresence, currentUser?.id]);
 
   // ── WebSocket for real-time message events ─────────────────────────────────
   useEffect(() => {
@@ -172,12 +339,15 @@ export default function TopBar({ currentUser, setCurrentUser }) {
         onConnect: () => {
           client.subscribe(`/topic/chat/users/${currentUser.id}/notifications`, () => {
             fetchRecentMessages();
+            notifyUserEvent('message', 'Mesaj nou în Workspace', 'Ai primit un mesaj direct sau pe canal.', '/messages');
           });
           client.subscribe(`/topic/users/${currentUser.id}/invitations`, () => {
             fetchInvitations();
+            notifyUserEvent('message', 'Invitație nouă în echipă', 'Ai primit o invitație la un proiect.', '/projects');
           });
           client.subscribe(`/topic/users/${currentUser.id}/notifications`, () => {
             fetchCalendarNotifs();
+            notifyUserEvent('meeting', 'Notificare nouă', 'Verifică clopoțelul din TopBar.', '/calendar');
           });
         },
         onStompError: () => {},
@@ -387,8 +557,48 @@ export default function TopBar({ currentUser, setCurrentUser }) {
         )}
       </div>
 
-      {/* ── Right Actions (Bell + Profile) ─────────────────────────────── */}
+      {/* ── Right Actions (Meet pill + Bell + Profile) ───────────────── */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      {activeMeet && (
+        <div
+          title={`În ședință: ${activeMeet.title} (status setat automat pe Nu deranja)`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '7px',
+            padding: '5px 11px',
+            borderRadius: '99px',
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#b91c1c',
+            fontSize: '12px',
+            fontWeight: '700',
+            maxWidth: '230px',
+          }}
+        >
+          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#ef4444', flexShrink: 0 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            În Meet: {activeMeet.title}
+          </span>
+          <button
+            type="button"
+            onClick={handleLeaveMeet}
+            title="Încheie starea de Meet"
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#dc2626',
+              fontSize: '12px',
+              fontWeight: '800',
+              cursor: 'pointer',
+              padding: '0 2px',
+              lineHeight: 1,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {/* ── Bell ───────────────────────────────────────────────────────── */}
       <div ref={dropdownRef} style={{ position: 'relative' }}>
         <button
@@ -592,7 +802,15 @@ export default function TopBar({ currentUser, setCurrentUser }) {
                                 target="_blank"
                                 rel="noreferrer"
                                 style={{ ...acceptBtnStyle, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                onClick={() => handleMarkNotifRead(n.id)}
+                                onClick={() => {
+                                  handleMarkNotifRead(n.id);
+                                  enterMeetSession(uid, {
+                                    id: `notif-meet-${n.id}`,
+                                    title: n.title || 'Ședință Google Meet',
+                                    meetLink: n.meetLink,
+                                    date: n.eventDate,
+                                  });
+                                }}
                               >
                                 🎥 Intră în Meet
                               </a>
@@ -741,7 +959,7 @@ export default function TopBar({ currentUser, setCurrentUser }) {
               )}
 
               {/* Empty state */}
-              {invitations.length === 0 && recentConversations.length === 0 && (
+              {invitations.length === 0 && recentConversations.length === 0 && calendarNotifs.length === 0 && (
                 <div style={{ padding: '36px 18px', textAlign: 'center', color: '#94a3b8', fontSize: '14px' }}>
                   <div style={{ fontSize: '30px', marginBottom: '10px' }}>🎉</div>
                   Nicio notificare disponibilă.
@@ -753,7 +971,7 @@ export default function TopBar({ currentUser, setCurrentUser }) {
       </div>
 
 
-      {/* ── Avatar + Discord-style profile card ──────────────────────── */}
+      {/* ── Avatar + profile card ──────────────────────── */}
       <div ref={profileRef} style={{ position: 'relative' }}>
         {/* Avatar button */}
         <div
@@ -762,14 +980,14 @@ export default function TopBar({ currentUser, setCurrentUser }) {
           style={{
             width: '38px', height: '38px', borderRadius: '50%',
             overflow: 'hidden', cursor: 'pointer', flexShrink: 0,
-            border: profileOpen ? `2px solid ${accentColor}` : '2px solid #d8b4e2',
-            boxShadow: profileOpen ? `0 0 0 3px ${accentColor}33` : '0 2px 6px rgba(90,61,92,0.2)',
+            border: profileOpen ? `2px solid ${bannerColor}` : '2px solid #d8b4e2',
+            boxShadow: profileOpen ? `0 0 0 3px ${bannerColor}33` : '0 2px 6px rgba(90,61,92,0.2)',
             position: 'relative', transition: 'all 0.15s',
           }}
         >
           {avatar
             ? <img src={avatar} alt="avatar" style={{ width:'100%', height:'100%', objectFit:'cover' }} />
-            : <div style={{ width:'100%', height:'100%', backgroundColor: accentColor, color:'#fff', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'15px', fontWeight:'700', userSelect:'none' }}>{initial}</div>
+            : <div style={{ width:'100%', height:'100%', backgroundColor: bannerColor, color:'#fff', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'15px', fontWeight:'700', userSelect:'none' }}>{initial}</div>
           }
           {/* Status dot mic pe avatar */}
           <div style={{
@@ -779,7 +997,7 @@ export default function TopBar({ currentUser, setCurrentUser }) {
           }} />
         </div>
 
-        {/* ── Discord-style profile card popup ── */}
+        {/* ── Profile card popup ── */}
         {profileOpen && (
           <div style={{
             position: 'absolute', top: '50px', right: 0,
@@ -801,13 +1019,14 @@ export default function TopBar({ currentUser, setCurrentUser }) {
               }
             `}</style>
 
-            {/* Banner color - click enters profile */}
+            {/* Banner color/style - click enters profile */}
             <div
               onClick={() => { setProfileOpen(false); navigate('/for-me'); }}
               title="Apasă pentru a deschide profilul"
               style={{
-                height: '76px', backgroundColor: bannerColor, position: 'relative', cursor: 'pointer',
+                height: '76px', position: 'relative', cursor: 'pointer',
                 borderTopLeftRadius: '15px', borderTopRightRadius: '15px',
+                ...getBannerBackgroundStyle(bannerColor, bannerStyle),
               }}
             />
 
@@ -821,7 +1040,7 @@ export default function TopBar({ currentUser, setCurrentUser }) {
                   width: '74px', height: '74px', borderRadius: '50%',
                   overflow: 'hidden', border: '4px solid #ffffff',
                   boxShadow: '0 4px 14px rgba(0,0,0,0.15)',
-                  backgroundColor: accentColor,
+                  backgroundColor: bannerColor,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                 }}>
                   {avatar
@@ -885,42 +1104,93 @@ export default function TopBar({ currentUser, setCurrentUser }) {
               >
                 {displayName || username}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '12px', color: '#64748b' }}>@{username}</span>
-                <span style={{ fontSize: '11px', color: '#cbd5e1' }}>•</span>
-                <span style={{ fontSize: '10px', color: accentColor, fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', backgroundColor: `${accentColor}15`, padding: '1px 6px', borderRadius: '8px' }}>
-                  {role}
-                </span>
+                {profileSnap.pronouns && (
+                  <>
+                    <span style={{ fontSize: '11px', color: '#cbd5e1' }}>•</span>
+                    <span style={{ fontSize: '11px', color: '#475569' }}>{profileSnap.pronouns}</span>
+                  </>
+                )}
               </div>
 
-              {/* Badges line ca pe Discord */}
-              <div style={{ display: 'flex', gap: '6px', marginTop: '8px', alignItems: 'center' }}>
-                <span title="Administrator Workspace" style={{ fontSize: '14px', cursor: 'default' }}>🛡️</span>
-                <span title="Cont Verificat" style={{ fontSize: '14px', cursor: 'default' }}>✓</span>
-                <span title="Developer IS" style={{ fontSize: '14px', cursor: 'default' }}>💻</span>
-                <span title="Membru Activ Echipă" style={{ fontSize: '14px', cursor: 'default' }}>⭐</span>
+              {/* Badge-uri reale + dată membru */}
+              <div style={{ display: 'flex', gap: '6px', marginTop: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {badges.map(b => (
+                  <span
+                    key={b.id}
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: '700',
+                      color: b.color,
+                      backgroundColor: b.bg,
+                      border: `1px solid ${b.border}`,
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                    }}
+                  >
+                    {b.label}
+                  </span>
+                ))}
                 <span style={{ fontSize: '11px', color: '#94a3b8', marginLeft: 'auto', fontWeight: '600' }}>
-                  📅 {memberSince}
+                  Membru din {memberSince}
                 </span>
               </div>
 
-              {/* Bio motto dacă există */}
-              {bio && (
+              {/* Status note sau indicator Meet activ */}
+              {activeMeet && (
+                <div style={{
+                  marginTop: '8px',
+                  fontSize: '11px',
+                  color: '#991b1b',
+                  fontWeight: '700',
+                  backgroundColor: '#fef2f2',
+                  padding: '6px 8px',
+                  borderRadius: '8px',
+                  border: '1px solid #fecaca',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    🔴 În Meet: {activeMeet.title}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLeaveMeet}
+                    style={{
+                      backgroundColor: '#ffffff',
+                      border: '1px solid #fca5a5',
+                      borderRadius: '5px',
+                      color: '#b91c1c',
+                      fontSize: '10px',
+                      fontWeight: '700',
+                      padding: '2px 6px',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Ieși
+                  </button>
+                </div>
+              )}
+
+              {statusNote && (
                 <div style={{
                   marginTop: '8px',
                   fontSize: '11px',
                   color: '#475569',
-                  fontStyle: 'italic',
-                  lineHeight: 1.3,
+                  lineHeight: 1.35,
                   backgroundColor: '#f8fafc',
-                  padding: '4px 8px',
+                  padding: '5px 8px',
                   borderRadius: '6px',
                   border: '1px solid #f1f5f9',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap'
                 }}>
-                  💬 {bio}
+                  {statusNote}
                 </div>
               )}
             </div>
@@ -1034,7 +1304,7 @@ export default function TopBar({ currentUser, setCurrentUser }) {
                   </span>
                 </button>
 
-                {/* Sub-menu Switch Accounts Expandat INLINE */}
+                {/* Sub-menu Switch Accounts stil Instagram */}
                 {showAccounts && (
                   <div style={{
                     backgroundColor: '#f8fafc',
@@ -1044,55 +1314,109 @@ export default function TopBar({ currentUser, setCurrentUser }) {
                     margin: '4px 0 6px',
                   }}>
                     <div style={{ padding: '4px 8px 6px', fontSize: '10px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                      Conturi Active
+                      Conturi Conectate ({savedAccounts.length})
                     </div>
-                    {/* Cont curent */}
-                    <div style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: '8px 10px',
-                      borderRadius: '8px',
-                      backgroundColor: '#ffffff',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-                    }}>
-                      <div style={{
-                        width: '26px', height: '26px', borderRadius: '50%',
-                        overflow: 'hidden', backgroundColor: accentColor,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        color: '#fff', fontSize: '11px', fontWeight: '700', flexShrink: 0
-                      }}>
-                        {avatar
-                          ? <img src={avatar} alt="av" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                          : initial
-                        }
-                      </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: '700', fontSize: '12px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {username}
-                        </div>
-                        <div style={{ fontSize: '10px', color: '#16a34a', fontWeight: '600' }}>
-                          ● Conectat
-                        </div>
-                      </div>
-                      <span style={{ color: '#5865F2', fontWeight: '800', fontSize: '12px' }}>✓</span>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '190px', overflowY: 'auto' }}>
+                      {savedAccounts.map(acc => {
+                        const isActiveAcc = String(acc.id) === String(uid);
+                        const accSnap = readProfileSnapshot(acc.id, acc);
+                        const accInitial = (acc.username || 'U')[0].toUpperCase();
+                        const accBg = accSnap.bannerColor || getUserColor(acc.username);
+                        const accStatus = accSnap.status || STATUS_LIST[0];
+
+                        return (
+                          <div
+                            key={acc.id}
+                            onClick={() => !isActiveAcc && handleSwitchAccount(acc)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '9px',
+                              padding: '7px 9px',
+                              borderRadius: '8px',
+                              backgroundColor: isActiveAcc ? '#ffffff' : 'transparent',
+                              boxShadow: isActiveAcc ? '0 1px 3px rgba(0,0,0,0.06)' : 'none',
+                              cursor: isActiveAcc ? 'default' : 'pointer',
+                              transition: 'background 0.12s ease',
+                            }}
+                            onMouseEnter={e => { if (!isActiveAcc) e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                            onMouseLeave={e => { if (!isActiveAcc) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                          >
+                            <div style={{ position: 'relative', flexShrink: 0 }}>
+                              <div style={{
+                                width: '28px', height: '28px', borderRadius: '50%',
+                                overflow: 'hidden', backgroundColor: accBg,
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                color: '#fff', fontSize: '11px', fontWeight: '700',
+                              }}>
+                                {accSnap.avatar
+                                  ? <img src={accSnap.avatar} alt={acc.username} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                  : accInitial
+                                }
+                              </div>
+                              <div style={{
+                                position: 'absolute', bottom: '-1px', right: '-1px',
+                                width: '9px', height: '9px', borderRadius: '50%',
+                                backgroundColor: accStatus.dot, border: '2px solid #ffffff',
+                              }} />
+                            </div>
+
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontWeight: '700', fontSize: '12px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {accSnap.displayName || acc.username}
+                              </div>
+                              <div style={{ fontSize: '10px', color: isActiveAcc ? '#16a34a' : '#64748b', fontWeight: isActiveAcc ? '600' : '500' }}>
+                                {isActiveAcc ? '● Activ acum' : `@${acc.username}`}
+                              </div>
+                            </div>
+
+                            {isActiveAcc ? (
+                              <span style={{ color: '#5865F2', fontWeight: '800', fontSize: '12px' }}>✓</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => handleUnlinkSavedAccount(e, acc.id)}
+                                title="Elimină din lista de comutare"
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#94a3b8',
+                                  fontSize: '12px',
+                                  cursor: 'pointer',
+                                  padding: '2px 4px',
+                                  borderRadius: '4px',
+                                }}
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div style={{ height: '1px', backgroundColor: '#e2e8f0', margin: '6px 0' }} />
 
                     <button
-                      onClick={handleLogout}
+                      type="button"
+                      onClick={() => {
+                        setAddAccForm({ username: '', password: '' });
+                        setAddAccError('');
+                        setAddAccountOpen(true);
+                      }}
                       style={{
                         ...discordMenuItemStyle,
                         fontSize: '12px',
                         padding: '6px 8px',
-                        color: '#475569',
+                        color: '#4338ca',
+                        fontWeight: '700',
                       }}
                       onMouseEnter={e => e.currentTarget.style.backgroundColor = '#ffffff'}
                       onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
                     >
                       <span style={{ fontSize: '13px' }}>➕</span>
-                      <span style={{ flex: 1 }}>Conectează alt cont</span>
+                      <span style={{ flex: 1 }}>Adaugă alt cont</span>
                     </button>
                   </div>
                 )}
@@ -1140,6 +1464,203 @@ export default function TopBar({ currentUser, setCurrentUser }) {
       </div>
       </div>
     </div>
+
+    {/* Banner alertă ședință în 10 minute */}
+    {upcomingMeetingAlert && (
+      <div
+        style={{
+          position: 'fixed',
+          bottom: '22px',
+          right: '22px',
+          zIndex: 10040,
+          width: '320px',
+          backgroundColor: '#ffffff',
+          borderRadius: '14px',
+          border: '1px solid #bfdbfe',
+          boxShadow: '0 14px 36px rgba(15, 23, 42, 0.18)',
+          padding: '14px 16px',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+          <div>
+            <div style={{ fontSize: '11px', fontWeight: '800', color: '#2563eb', textTransform: 'uppercase' }}>
+              Ședința începe {upcomingMeetingAlert.minutesUntil === 0 ? 'acum' : `în ${upcomingMeetingAlert.minutesUntil} min`}
+            </div>
+            <div style={{ fontSize: '14px', fontWeight: '800', color: '#0f172a', marginTop: '3px' }}>
+              {upcomingMeetingAlert.title}
+            </div>
+            <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+              Ora {upcomingMeetingAlert.startTime}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpcomingMeetingAlert(null)}
+            style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '14px', cursor: 'pointer' }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+          {upcomingMeetingAlert.meetLink && (
+            <a
+              href={upcomingMeetingAlert.meetLink}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => {
+                enterMeetSession(uid, upcomingMeetingAlert);
+                setUpcomingMeetingAlert(null);
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '8px',
+                backgroundColor: '#1a73e8',
+                color: '#ffffff',
+                fontSize: '12px',
+                fontWeight: '700',
+                textDecoration: 'none',
+              }}
+            >
+              🎥 Intră în Meet
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setUpcomingMeetingAlert(null);
+              navigate('/calendar');
+            }}
+            style={{
+              padding: '6px 11px',
+              borderRadius: '8px',
+              border: '1px solid #cbd5e1',
+              backgroundColor: '#f8fafc',
+              color: '#334155',
+              fontSize: '12px',
+              fontWeight: '600',
+              cursor: 'pointer',
+            }}
+          >
+            Vezi Calendar
+          </button>
+        </div>
+      </div>
+    )}
+
+    {/* Modal Adaugă Cont pentru comutare rapidă stil Instagram */}
+    {addAccountOpen && (
+      <div
+        onClick={() => setAddAccountOpen(false)}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.5)',
+          backdropFilter: 'blur(4px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10050,
+          padding: '16px',
+        }}
+      >
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{
+            width: '100%',
+            maxWidth: '370px',
+            backgroundColor: '#ffffff',
+            borderRadius: '16px',
+            border: '1px solid #e2e8f0',
+            boxShadow: '0 24px 60px rgba(0,0,0,0.22)',
+            padding: '22px 24px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: '800', color: '#0f172a' }}>
+                Adaugă un cont
+              </h3>
+              <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                Vei putea comuta instant între conturi, ca pe Instagram
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAddAccountOpen(false)}
+              style={{ background: 'none', border: 'none', fontSize: '16px', color: '#94a3b8', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <form onSubmit={handleAddAccountSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '11px', fontWeight: '700', color: '#475569', marginBottom: '4px', textTransform: 'uppercase' }}>
+                Username
+              </label>
+              <input
+                type="text"
+                value={addAccForm.username}
+                onChange={e => setAddAccForm(p => ({ ...p, username: e.target.value }))}
+                placeholder="Nume de utilizator"
+                autoFocus
+                style={{
+                  width: '100%', boxSizing: 'border-box', padding: '9px 12px',
+                  borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', outline: 'none',
+                }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '11px', fontWeight: '700', color: '#475569', marginBottom: '4px', textTransform: 'uppercase' }}>
+                Parolă
+              </label>
+              <input
+                type="password"
+                value={addAccForm.password}
+                onChange={e => setAddAccForm(p => ({ ...p, password: e.target.value }))}
+                placeholder="Parola contului"
+                style={{
+                  width: '100%', boxSizing: 'border-box', padding: '9px 12px',
+                  borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', outline: 'none',
+                }}
+              />
+            </div>
+
+            {addAccError && (
+              <div style={{ fontSize: '12px', color: '#dc2626', fontWeight: '600', backgroundColor: '#fef2f2', padding: '8px 10px', borderRadius: '8px', border: '1px solid #fecaca' }}>
+                {addAccError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setAddAccountOpen(false)}
+                style={{
+                  padding: '8px 14px', borderRadius: '8px', border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff', color: '#64748b', fontSize: '12px', fontWeight: '600', cursor: 'pointer',
+                }}
+              >
+                Anulează
+              </button>
+              <button
+                type="submit"
+                disabled={addAccLoading}
+                style={{
+                  padding: '8px 16px', borderRadius: '8px', border: 'none',
+                  backgroundColor: '#5865F2', color: '#ffffff', fontSize: '12px', fontWeight: '700',
+                  cursor: addAccLoading ? 'wait' : 'pointer',
+                }}
+              >
+                {addAccLoading ? 'Se conectează...' : 'Conectează & Comută'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    )}
     </>
   );
 }

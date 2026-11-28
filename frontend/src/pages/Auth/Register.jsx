@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_BASE_URL, GOOGLE_CLIENT_ID } from '../../config';
+import { rememberSavedAccount } from '../../utils/profileUtils.js';
 
 function Register({ setCurrentUser }) {
   const [registerData, setRegisterData] = useState({ username: '', email: '', password: '' });
@@ -188,6 +189,7 @@ function Register({ setCurrentUser }) {
         }
 
         // Auto-login newly registered user
+        rememberSavedAccount(newUser);
         if (setCurrentUser) {
           setCurrentUser(newUser);
         }

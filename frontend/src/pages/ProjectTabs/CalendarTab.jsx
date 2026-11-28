@@ -1,5 +1,11 @@
 import { useState, useEffect, useMemo } from 'react';
-import { API_BASE_URL } from '../../config';
+import {
+  createCalendarEvent,
+  deleteCalendarEvent,
+  fetchProjectCalendarEvents,
+  updateCalendarEvent,
+} from '../../api/calendarApi.js';
+import { enterMeetSession, getLocalDateKey } from '../../utils/profileUtils.js';
 
 const CATEGORIES = [
   { value: 'meeting', label: '🤝 Ședință Echipă', color: '#3b82f6', bg: '#dbeafe' },
@@ -27,10 +33,9 @@ const ACCENT_LIGHTER = '#f6eff7';
 const ACCENT_GRADIENT = 'linear-gradient(135deg, #5a3d5c 0%, #7c5a7e 100%)';
 
 function CalendarTab({ projectId, currentUser, members = [] }) {
-  const BACKEND_URL = `${API_BASE_URL}/api/calendar`;
   const storageKey = `project_calendar_${projectId}`;
 
-  const todayKey = new Date().toISOString().split('T')[0];
+  const todayKey = getLocalDateKey();
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [currentDate, setCurrentDate] = useState(new Date());
 
@@ -66,10 +71,11 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
-  // Save to localStorage
+  // Save to localStorage & notify global Meet detector
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(events));
+      window.dispatchEvent(new Event('calendar_events_updated'));
     } catch (e) {
       console.error(e);
     }
@@ -78,8 +84,7 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
   // Fetch project events from backend
   useEffect(() => {
     if (!projectId) return;
-    fetch(`${BACKEND_URL}/project/${projectId}`)
-      .then(r => r.ok ? r.json() : [])
+    fetchProjectCalendarEvents(projectId)
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
           const mapped = data.map(item => ({
@@ -109,7 +114,7 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
         }
       })
       .catch(() => {});
-  }, [BACKEND_URL, projectId]);
+  }, [projectId]);
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -170,7 +175,7 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
       return alert('Ora de sfârșit trebuie să fie după ora de început!');
     }
 
-    let computedMeet = form.meetLink.trim();
+    let computedMeet = form.hasGoogleMeet ? form.meetLink.trim() : '';
     if (form.hasGoogleMeet && !computedMeet) {
       computedMeet = 'https://meet.google.com/new';
     }
@@ -185,23 +190,19 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
 
       const existing = events.find(ev => ev.id === editingId);
       if (existing?.backendId) {
-        fetch(`${BACKEND_URL}/events/${existing.backendId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: form.title,
-            description: form.description,
-            eventDate: selectedDate,
-            startTime: form.startTime,
-            endTime: form.endTime,
-            allDay: form.allDay,
-            category: form.category,
-            priority: form.priority,
-            hasVideoMeet: form.hasGoogleMeet,
-            meetLink: computedMeet,
-            attendees: form.attendees,
-            location: form.location
-          })
+        updateCalendarEvent(existing.backendId, {
+          title: form.title,
+          description: form.description,
+          eventDate: selectedDate,
+          startTime: form.startTime,
+          endTime: form.endTime,
+          allDay: form.allDay,
+          category: form.category,
+          priority: form.priority,
+          hasVideoMeet: form.hasGoogleMeet,
+          meetLink: computedMeet,
+          attendees: form.attendees,
+          location: form.location
         }).catch(() => {});
       }
 
@@ -219,28 +220,23 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
       projectId: parseInt(projectId)
     };
 
-    fetch(`${BACKEND_URL}/events`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: form.title,
-        description: form.description,
-        eventDate: selectedDate,
-        startTime: form.startTime,
-        endTime: form.endTime,
-        allDay: form.allDay,
-        category: form.category,
-        priority: form.priority,
-        recurrence: form.recurrence,
-        hasVideoMeet: form.hasGoogleMeet,
-        meetLink: computedMeet,
-        attendees: form.attendees,
-        location: form.location,
-        projectId: parseInt(projectId),
-        userId: currentUser?.id || null
-      })
+    createCalendarEvent({
+      title: form.title,
+      description: form.description,
+      eventDate: selectedDate,
+      startTime: form.startTime,
+      endTime: form.endTime,
+      allDay: form.allDay,
+      category: form.category,
+      priority: form.priority,
+      recurrence: form.recurrence,
+      hasVideoMeet: form.hasGoogleMeet,
+      meetLink: computedMeet,
+      attendees: form.attendees,
+      location: form.location,
+      projectId: parseInt(projectId),
+      userId: currentUser?.id || null
     })
-      .then(res => res.ok ? res.json() : null)
       .then(saved => {
         if (saved?.id) baseItem.backendId = saved.id;
       })
@@ -249,15 +245,15 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
     const items = [baseItem];
     if (form.recurrence === 'DAILY') {
       for (let i = 1; i < 7; i++) {
-        const d = new Date(selectedDate);
+        const d = new Date(`${selectedDate}T12:00:00`);
         d.setDate(d.getDate() + i);
-        items.push({ ...baseItem, id: `${baseItem.id}-r${i}`, date: d.toISOString().split('T')[0] });
+        items.push({ ...baseItem, id: `${baseItem.id}-r${i}`, date: getLocalDateKey(d) });
       }
     } else if (form.recurrence === 'WEEKLY') {
       for (let i = 1; i < 4; i++) {
-        const d = new Date(selectedDate);
+        const d = new Date(`${selectedDate}T12:00:00`);
         d.setDate(d.getDate() + i * 7);
-        items.push({ ...baseItem, id: `${baseItem.id}-r${i}`, date: d.toISOString().split('T')[0] });
+        items.push({ ...baseItem, id: `${baseItem.id}-r${i}`, date: getLocalDateKey(d) });
       }
     }
 
@@ -270,7 +266,7 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
     if (!window.confirm(`Ștergi activitatea "${ev.title}"?`)) return;
 
     if (ev.backendId) {
-      fetch(`${BACKEND_URL}/events/${ev.backendId}`, { method: 'DELETE' }).catch(() => {});
+      deleteCalendarEvent(ev.backendId).catch(() => {});
     }
 
     setEvents(prev => prev.filter(e => e.id !== ev.id));
@@ -301,7 +297,7 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
       .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
   }, [filteredEvents, selectedDate]);
 
-  const totalMeets = events.filter(e => Boolean(e.meetLink || e.hasGoogleMeet || e.category === 'video_call')).length;
+  const totalMeets = events.filter(e => Boolean(e.meetLink || e.hasGoogleMeet)).length;
 
   const inputStyle = {
     padding: '10px 12px',
@@ -385,6 +381,10 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
             href="https://meet.google.com/new"
             target="_blank"
             rel="noreferrer"
+            onClick={() => enterMeetSession(currentUser?.id, {
+              title: 'Ședință Google Meet',
+              meetLink: 'https://meet.google.com/new',
+            })}
             style={{
               padding: '9px 16px',
               backgroundColor: '#ffffff',
@@ -604,6 +604,13 @@ function CalendarTab({ projectId, currentUser, members = [] }) {
                           href={ev.meetLink || 'https://meet.google.com/new'}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() => enterMeetSession(currentUser?.id, {
+                            id: ev.id,
+                            title: ev.title,
+                            meetLink: ev.meetLink || 'https://meet.google.com/new',
+                            date: ev.date,
+                            endTime: ev.endTime,
+                          })}
                           style={{
                             fontSize: '11px',
                             backgroundColor: '#2563eb',

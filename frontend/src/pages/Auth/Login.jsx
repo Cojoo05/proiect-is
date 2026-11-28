@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_BASE_URL, GOOGLE_CLIENT_ID } from '../../config';
+import { rememberSavedAccount } from '../../utils/profileUtils.js';
 
 function Login({ setCurrentUser }) {
   const [loginData, setLoginData] = useState({ username: '', password: '' });
@@ -79,6 +80,7 @@ function Login({ setCurrentUser }) {
         const loggedUser = await res.json();
         // Store Google access token for Calendar integration
         localStorage.setItem('google_access_token', accessToken);
+        rememberSavedAccount(loggedUser);
         setCurrentUser(loggedUser);
         localStorage.setItem('currentUser', JSON.stringify(loggedUser));
         navigate('/dashboard');
@@ -148,6 +150,7 @@ function Login({ setCurrentUser }) {
           const realUser = allUsers.find((u) => u.username === loginData.username);
 
           if (realUser) {
+            rememberSavedAccount(realUser);
             setCurrentUser(realUser);
             localStorage.setItem('currentUser', JSON.stringify(realUser));
             navigate('/dashboard');

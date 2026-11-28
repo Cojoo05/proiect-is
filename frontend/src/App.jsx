@@ -60,7 +60,7 @@ function App() {
           <Route
             element={
               currentUser
-                ? <AuthLayout currentUser={currentUser} setCurrentUser={setCurrentUser} />
+                ? <AuthLayout key={currentUser.id} currentUser={currentUser} setCurrentUser={setCurrentUser} />
                 : <Navigate to="/login" />
             }
           >
